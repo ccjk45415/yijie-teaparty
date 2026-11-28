@@ -731,6 +731,20 @@ export default function App() {
               )
             }
             onEditAgent={(a) => setEditingAgent(a)}
+            onKickMember={(agentId) =>
+              updateGroupById(activeGroup.id, (g) => {
+                if (g.memberAgentIds.length <= 1) return g;
+                const mem = g.memberAgentIds.filter((id) => id !== agentId);
+                return {
+                  ...g,
+                  memberAgentIds: mem,
+                  leaderAgentId: mem.includes(g.leaderAgentId) ? g.leaderAgentId : mem[0],
+                };
+              })
+            }
+            onSetLeader={(agentId) =>
+              updateGroupById(activeGroup.id, (g) => ({ ...g, leaderAgentId: agentId }))
+            }
             onResolveApproval={(id, approved) => {
               window.teaparty.resolveToolApproval(id, approved);
               setPendingApprovals((prev) => prev.filter((p) => p.id !== id));
@@ -879,27 +893,36 @@ export default function App() {
                       </button>
                     </div>
                     <div className="flex-1 overflow-y-auto pt-2.5 space-y-2.5 pr-0.5">
-                      {activeMembers.map((a) => {
+                      {data.agents.map((a) => {
                         const c = argbToHex(a.accentColorValue);
-                        const isLeader = activeGroup.leaderAgentId === a.id;
+                        const inActiveGroup = activeGroup.memberAgentIds.includes(a.id);
+                        const isLeader = inActiveGroup && activeGroup.leaderAgentId === a.id;
                         const modelList = Array.from(
                           new Set([a.modelName, ...(a.modelPresets || []), ...ENGINE_META[a.engineType].models])
                         );
                         return (
                           <div
                             key={a.id}
-                            style={{ borderColor: `${c}${a.isBusy ? 'aa' : '40'}` }}
+                            style={{ borderColor: `${c}${a.isBusy ? 'aa' : inActiveGroup ? '44' : '22'}` }}
                             className="p-2.5 rounded-xl bg-black/30 border space-y-2"
                           >
                             <div className="flex items-center gap-2.5">
                               <LocalAvatar agent={a} size={32} />
                               <div className="flex-1 min-w-0">
-                                <div className="flex items-center gap-1 font-bold text-xs truncate">
+                                <div className="flex items-center gap-1.5 font-bold text-xs truncate">
                                   <span className="truncate">{a.name}</span>
                                   {isLeader && <Star size={12} className="text-amber-400 fill-amber-400 shrink-0" />}
+                                  <span
+                                    style={
+                                      a.isBusy
+                                        ? { background: '#10f5a0', boxShadow: '0 0 6px #10f5a0' }
+                                        : { background: '#64748b' }
+                                    }
+                                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${a.isBusy ? 'animate-pulse' : 'opacity-70'}`}
+                                  />
                                 </div>
                                 <div className="text-[10.5px] text-slate-400 truncate">
-                                  {ENGINE_META[a.engineType].shortTag} · {a.statusText || '待命中'}
+                                  {ENGINE_META[a.engineType].shortTag} · {a.isBusy ? (a.statusText || '工作中') : '待命中'}
                                 </div>
                               </div>
                               <button

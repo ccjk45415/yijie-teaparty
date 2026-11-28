@@ -166,6 +166,8 @@ export function ChatView({
   onInviteClick,
   onClearMessages,
   onEditAgent,
+  onKickMember,
+  onSetLeader,
   onResolveApproval,
   onRecall,
   onDeleteMsg,
@@ -185,6 +187,8 @@ export function ChatView({
   onInviteClick: () => void;
   onClearMessages: () => void;
   onEditAgent: (a: AgentProfile) => void;
+  onKickMember: (agentId: string) => void;
+  onSetLeader: (agentId: string) => void;
   onResolveApproval: (id: string, approved: boolean) => void;
   onRecall: (msg: ChatMessage) => string;
   onDeleteMsg: (msgId: string) => void;
@@ -196,6 +200,7 @@ export function ChatView({
   const [replyTarget, setReplyTarget] = useState<ChatMessage | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; msg: ChatMessage } | null>(null);
   const [fileCtxMenu, setFileCtxMenu] = useState<{ x: number; y: number; filePath: string } | null>(null);
+  const [memberCtxMenu, setMemberCtxMenu] = useState<{ x: number; y: number; agent: AgentProfile } | null>(null);
   const [lightboxImg, setLightboxImg] = useState<string | null>(null);
   const [expandedThoughts, setExpandedThoughts] = useState<Record<string, boolean>>({});
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
@@ -212,6 +217,7 @@ export function ChatView({
     const close = () => {
       setCtxMenu(null);
       setFileCtxMenu(null);
+      setMemberCtxMenu(null);
     };
     window.addEventListener('click', close);
     return () => window.removeEventListener('click', close);
@@ -256,7 +262,7 @@ export function ChatView({
       onDragOver={(e) => e.preventDefault()}
       onDrop={handleDrop}
     >
-      {/* 顶部群成员胶囊条 */}
+      {/* 顶部当前群聊成员栏（工作中亮绿灯，空闲显示灰灯，右键可踢出群聊） */}
       <div className="liquid-glass rounded-2xl px-3.5 py-2 flex items-center gap-2">
         <div className="flex-1 flex items-center gap-2 overflow-x-auto no-scrollbar">
           {members.map((m) => {
@@ -267,9 +273,16 @@ export function ChatView({
                 key={m.id}
                 onClick={() => insertMention(m.name)}
                 onDoubleClick={() => onEditAgent(m)}
-                title={`单击 @${m.name} · 双击编辑档案`}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setCtxMenu(null);
+                  setFileCtxMenu(null);
+                  setMemberCtxMenu({ x: e.clientX, y: e.clientY, agent: m });
+                }}
+                title={`单击 @${m.name} · 右键踢出/设队长 · 双击编辑档案\n当前状态：${m.isBusy ? (m.statusText || '工作中') : '空闲'}`}
                 style={{
-                  borderColor: `${c}${m.isBusy ? 'bb' : '44'}`,
+                  borderColor: `${c}${m.isBusy ? 'cc' : '44'}`,
                   background: `${c}${m.isBusy ? '26' : '12'}`,
                 }}
                 className="flex items-center gap-2 px-2.5 py-1 rounded-full border shrink-0 cursor-pointer hover:brightness-125 transition"
@@ -278,8 +291,12 @@ export function ChatView({
                 <span className="text-xs font-semibold text-white">{m.name}</span>
                 {isLeader && <Star size={12} className="text-amber-400 fill-amber-400" />}
                 <span
-                  style={{ background: m.isBusy ? c : '#10f5a0' }}
-                  className={`w-1.5 h-1.5 rounded-full ${m.isBusy ? 'animate-ping' : ''}`}
+                  style={
+                    m.isBusy
+                      ? { background: '#10f5a0', boxShadow: '0 0 8px #10f5a0' }
+                      : { background: '#64748b' }
+                  }
+                  className={`w-2 h-2 rounded-full transition-colors ${m.isBusy ? 'animate-pulse' : 'opacity-70'}`}
                 />
               </button>
             );
@@ -774,6 +791,47 @@ export function ChatView({
             className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-white/10 text-slate-300 cursor-pointer"
           >
             <Copy size={14} /> {tr(language, 'ctxCopyPath')}
+          </button>
+        </div>
+      )}
+
+      {/* 顶部群成员右键菜单（支持右键踢出当前群聊 / 设队长 / 编辑档案） */}
+      {memberCtxMenu && (
+        <div
+          style={{
+            left: Math.min(memberCtxMenu.x, window.innerWidth - 200),
+            top: Math.min(memberCtxMenu.y, window.innerHeight - 200),
+          }}
+          className="fixed z-50 liquid-glass rounded-xl p-1.5 w-44 space-y-0.5 text-xs"
+        >
+          <div className="px-2.5 py-1 text-[10.5px] text-slate-400 truncate border-b border-white/10 mb-1">
+            {memberCtxMenu.agent.name}
+          </div>
+          <button
+            onClick={() => insertMention(memberCtxMenu.agent.name)}
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-white/10 text-cyan-300 cursor-pointer"
+          >
+            <Reply size={14} /> @{memberCtxMenu.agent.name} 发言
+          </button>
+          <button
+            onClick={() => onSetLeader(memberCtxMenu.agent.id)}
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-white/10 text-amber-300 cursor-pointer"
+          >
+            <Star size={14} /> 设为本群队长
+          </button>
+          <button
+            onClick={() => onEditAgent(memberCtxMenu.agent)}
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-white/10 text-slate-200 cursor-pointer"
+          >
+            <FileCode2 size={14} /> 编辑 AI 档案
+          </button>
+          <div className="my-1 border-t border-white/10" />
+          <button
+            disabled={members.length <= 1}
+            onClick={() => onKickMember(memberCtxMenu.agent.id)}
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-rose-500/20 text-rose-400 disabled:text-slate-500 cursor-pointer"
+          >
+            <Trash2 size={14} /> {members.length > 1 ? '踢出当前群聊' : '至少保留 1 位 AI'}
           </button>
         </div>
       )}
