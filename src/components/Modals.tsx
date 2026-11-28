@@ -376,7 +376,7 @@ export function AgentEditorModal({
                   ['fileSystem', '文件读写'],
                   ['terminal', '终端指令'],
                   ['codeSearch', '代码搜索'],
-                  ['webFetch', '网页抓取'],
+                  ['webFetch', '联网搜索与网页抓取'],
                   ['gitTools', 'Git 版本控制'],
                   ['browser', '浏览器'],
                   ['desktopControl', '电脑控制'],

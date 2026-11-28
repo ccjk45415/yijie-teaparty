@@ -398,18 +398,34 @@ function buildOpenAiTools(skills = {}) {
     });
   }
   if (skills.webFetch !== false) {
-    tools.push({
-      type: 'function',
-      function: {
-        name: 'web_fetch',
-        description: '抓取指定网页的纯文本内容（可用于查文档、新闻、接口说明）',
-        parameters: {
-          type: 'object',
-          properties: { url: { type: 'string', description: '完整 http/https 网址' } },
-          required: ['url'],
+    tools.push(
+      {
+        type: 'function',
+        function: {
+          name: 'web_search',
+          description: '实时联网搜索互联网最新信息、新闻、资料与技术文档，返回搜索结果标题、摘要与链接',
+          parameters: {
+            type: 'object',
+            properties: {
+              query: { type: 'string', description: '搜索关键词' },
+            },
+            required: ['query'],
+          },
         },
       },
-    });
+      {
+        type: 'function',
+        function: {
+          name: 'web_fetch',
+          description: '抓取指定网页的纯文本内容（可用于阅读 web_search 返回的链接正文）',
+          parameters: {
+            type: 'object',
+            properties: { url: { type: 'string', description: '完整 http/https 网址' } },
+            required: ['url'],
+          },
+        },
+      }
+    );
   }
   if (skills.gitTools !== false) {
     tools.push({
@@ -458,6 +474,7 @@ function isWriteTool(name) {
     'fs_list_dir',
     'fs_read_file',
     'fs_grep_search',
+    'web_search',
     'web_fetch',
     'git_status_diff',
     'system_clipboard_tool',
@@ -474,6 +491,8 @@ function summarizeTool(name, args = {}) {
       return `写入文件：${args.path}`;
     case 'fs_grep_search':
       return `搜索代码：${args.query}`;
+    case 'web_search':
+      return `联网搜索：${args.query}`;
     case 'web_fetch':
       return `抓取网页：${args.url}`;
     case 'git_status_diff':
@@ -577,6 +596,45 @@ function executeLocalTool(name, args, workspace, settings) {
         };
         walk(root);
         return resolve(hits.length ? `找到 ${hits.length} 处匹配：\n${hits.join('\n')}` : '未找到匹配内容。');
+      }
+      if (name === 'web_search') {
+        const q = String(args.query || '').trim();
+        if (!q) return resolve('错误：搜索关键词为空');
+        const bingUrl = `https://www.bing.com/search?q=${encodeURIComponent(q)}&setlang=zh-CN`;
+        fetch(bingUrl, {
+          headers: {
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+            'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+          },
+        })
+          .then((r) => r.text())
+          .then((html) => {
+            const results = [];
+            const blockRe = /<li class="b_algo"[\s\S]*?<\/li>/gi;
+            for (const m of html.matchAll(blockRe)) {
+              if (results.length >= 8) break;
+              const block = m[0];
+              const linkMatch = block.match(/<h2[^>]*>\s*<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/i);
+              if (!linkMatch) continue;
+              const url = linkMatch[1].replace(/&amp;/g, '&');
+              const title = linkMatch[2].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+              const descMatch = block.match(/<p[^>]*>([\s\S]*?)<\/p>/i);
+              const desc = descMatch
+                ? descMatch[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()
+                : '';
+              if (title) {
+                results.push(`${results.length + 1}. ${title}\n   链接: ${url}${desc ? `\n   摘要: ${desc}` : ''}`);
+              }
+            }
+            if (results.length) {
+              resolve(`联网搜索「${q}」结果：\n\n${results.join('\n\n')}`);
+            } else {
+              resolve(`未从 Bing 解析到「${q}」的结构化结果，可尝试换个关键词或直接 web_fetch 目标网页。`);
+            }
+          })
+          .catch((e) => resolve(`联网搜索失败：${e.message || e}`));
+        return;
       }
       if (name === 'web_fetch') {
         const url = String(args.url || '').trim();
@@ -864,7 +922,11 @@ function runCodexCli(turnId, agent, group, groupMembers, history, extraDirective
     const lastUser = [...(history || [])].reverse().find((m) => m.senderType === 'user');
     const imgs = (lastUser?.attachmentPaths || []).filter((fp) => isImagePath(fp) && fs.existsSync(fp));
 
-    const args = [
+    const args = [];
+    if (agent.skills?.webFetch !== false) {
+      args.push('--search');
+    }
+    args.push(
       'exec',
       '--json',
       '--skip-git-repo-check',
@@ -873,8 +935,8 @@ function runCodexCli(turnId, agent, group, groupMembers, history, extraDirective
       '-c',
       `model_reasoning_effort="${effortFromStrength(agent.thinkingStrength)}"`,
       '-s',
-      sandbox,
-    ];
+      sandbox
+    );
     for (const img of imgs) args.push('-i', img);
     if (group.workspacePath && fs.existsSync(group.workspacePath)) {
       args.push('-C', group.workspacePath);
@@ -1022,7 +1084,20 @@ async function runOpenAiCompatible(turnId, agent, group, groupMembers, history, 
       }
     }
 
-    const tools = group.collaborationMode === 'normalChat' ? [] : buildOpenAiTools(agent.skills);
+    const tools =
+      group.collaborationMode === 'normalChat'
+        ? buildOpenAiTools({
+            fileSystem: false,
+            terminal: false,
+            browser: false,
+            desktopControl: false,
+            adb: false,
+            codeSearch: false,
+            gitTools: false,
+            systemClipboard: false,
+            webFetch: agent.skills?.webFetch !== false,
+          })
+        : buildOpenAiTools(agent.skills);
     const sessionId = `ses_${group.id}_${agent.id}`;
     let fullText = '';
 
