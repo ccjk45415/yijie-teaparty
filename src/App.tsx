@@ -542,7 +542,7 @@ export default function App() {
         : 'w-[318px]';
 
   return (
-    <div className="w-full h-full relative overflow-hidden">
+    <div className="w-full h-full relative overflow-hidden rounded-[22px] border border-cyan-400/20">
       {customBgUrl ? (
         <>
           <img src={customBgUrl} alt="bg" className="absolute inset-0 w-full h-full object-cover" />

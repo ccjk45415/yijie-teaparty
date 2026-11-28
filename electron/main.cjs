@@ -30,7 +30,7 @@ function createWindow() {
     frame: false,
     transparent: true,
     backgroundColor: '#00000000',
-    backgroundMaterial: 'acrylic',
+    hasShadow: false,
     title: '异界茶话会',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
