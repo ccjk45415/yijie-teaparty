@@ -808,7 +808,14 @@ function composeContextPrompt(agent, group, groupMembers, history, extraDirectiv
     lines.push(`[${tag}]: ${m.content}${att}`);
   }
   lines.push('--- 记录结束 ---');
-  lines.push(`\n请以「${agent.name}」自己的第一人称身份，使用简体中文直接回复群聊。`);
+  const lastMsg = recent.filter((m) => m.senderType !== 'system').slice(-1)[0];
+  if (lastMsg) {
+    const lastWho = lastMsg.senderType === 'user' ? settings?.userName || '馆主' : lastMsg.senderName;
+    lines.push(`\n【最新一条消息（来自 ${lastWho}）】${lastMsg.content}`);
+    lines.push(`请以「${agent.name}」自己的第一人称身份，优先直接针对上面这条最新消息，使用简体中文回复群聊。`);
+  } else {
+    lines.push(`\n请以「${agent.name}」自己的第一人称身份，使用简体中文直接回复群聊。`);
+  }
   return lines.join('\n');
 }
 

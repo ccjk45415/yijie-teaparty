@@ -245,6 +245,16 @@ export default function App() {
   };
 
   const appendMessage = (groupId: string, msg: ChatMessage) => {
+    // 同步立即更新 dataRef，防止紧随其后的 invokeSingleAgent 读到旧快照而漏掉用户最新消息
+    if (dataRef.current) {
+      dataRef.current = {
+        ...dataRef.current,
+        messagesByGroup: {
+          ...dataRef.current.messagesByGroup,
+          [groupId]: [...(dataRef.current.messagesByGroup[groupId] || []), msg],
+        },
+      };
+    }
     setData((prev) =>
       prev
         ? {
@@ -332,6 +342,17 @@ export default function App() {
       extraDirective,
       settings: latestSnap.settings,
     });
+    // 同步把本轮完整回复写入 dataRef，确保多 AI 连续接力时下位队友能立即看到完整内容
+    if (dataRef.current && reply) {
+      const list = dataRef.current.messagesByGroup[group.id] || [];
+      dataRef.current = {
+        ...dataRef.current,
+        messagesByGroup: {
+          ...dataRef.current.messagesByGroup,
+          [group.id]: list.map((m) => (m.id === msgId ? { ...m, content: reply, isStreaming: false } : m)),
+        },
+      };
+    }
     delete activeTurnMsgMap.current[turnId];
     return reply || '';
   };
