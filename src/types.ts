@@ -1,6 +1,6 @@
 import type { AppLanguage } from './i18n';
 
-export const APP_VERSION = '2.1.3';
+export const APP_VERSION = '2.2.0';
 export const GITHUB_REPO = 'ccjk45415/yijie-teaparty';
 
 export type AgentEngineType = 'antigravity' | 'codex' | 'dshOpenCode' | 'customApi' | 'dshCli';
@@ -133,6 +133,34 @@ export interface SkillFlags {
   webFetch?: boolean;
   gitTools?: boolean;
   systemClipboard?: boolean;
+  mcpPlugins?: boolean;
+  localSkills?: boolean;
+}
+
+export interface McpServerConfig {
+  id: string;
+  name: string;
+  enabled: boolean;
+  command: string;
+  args: string[];
+  env?: Record<string, string>;
+}
+
+export interface McpServerStatus {
+  id: string;
+  name: string;
+  status: 'connected' | 'connecting' | 'disconnected' | 'disabled' | 'error';
+  error?: string;
+  tools: { name: string; description: string }[];
+}
+
+export interface LocalSkillItem {
+  id: string;
+  name: string;
+  description: string;
+  filePath: string;
+  dirPath: string;
+  sourceDir: string;
 }
 
 export interface AgentProfile {
@@ -149,6 +177,7 @@ export interface AgentProfile {
   baseUrl: string;
   apiKey: string;
   dshProfile: string;
+  dshPatchPath?: string;
   skills: SkillFlags;
   permissionPolicy: PermissionPolicy;
   isBusy?: boolean;
@@ -221,6 +250,9 @@ export interface AppSettings {
   userName: string;
   githubRepo?: string;
   lastUpdateCheckAt?: number;
+  mcpServers?: McpServerConfig[];
+  skillDirs?: string[];
+  disabledSkillIds?: string[];
 }
 
 export interface AppStateData {
@@ -258,6 +290,8 @@ export function createSeedState(): AppStateData {
     webFetch: true,
     gitTools: true,
     systemClipboard: true,
+    mcpPlugins: true,
+    localSkills: true,
   };
   const agy: AgentProfile = {
     id: 'agent-agy',
@@ -351,6 +385,9 @@ export function createSeedState(): AppStateData {
       dshPath: 'dsh',
       userName: '馆主',
       githubRepo: GITHUB_REPO,
+      mcpServers: [],
+      skillDirs: ['~/.dsh/skills', '~/.gemini/config/skills', '~/.yijie_teaparty/skills', '~/.claude/skills'],
+      disabledSkillIds: [],
     },
   };
 }
@@ -373,6 +410,10 @@ declare global {
       fetchApiModels: (baseUrl: string, apiKey: string) => Promise<{ models?: string[]; error?: string }>;
       checkUpdate: (repo?: string) => Promise<UpdateCheckResult>;
       getAppVersion: () => Promise<string>;
+      syncMcpServers: (servers: McpServerConfig[]) => Promise<McpServerStatus[]>;
+      getMcpStatuses: (servers: McpServerConfig[]) => Promise<McpServerStatus[]>;
+      scanLocalSkills: (dirs?: string[]) => Promise<LocalSkillItem[]>;
+      listDshProfiles: () => Promise<string[]>;
       runAgentTurn: (payload: any) => Promise<string>;
       cancelAllAgents: () => Promise<boolean>;
       resolveToolApproval: (id: string, approved: boolean) => Promise<boolean>;

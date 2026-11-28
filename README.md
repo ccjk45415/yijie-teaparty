@@ -2,22 +2,26 @@
 
 > 液态玻璃 × 赛博科技感的多智能体桌面协作客户端（Electron + React + TypeScript + Tailwind CSS）
 
-[![Version](https://img.shields.io/badge/version-v2.1.2-00f0ff?style=flat-square)](https://github.com/ccjk45415/yijie-teaparty/releases/latest)
+[![Version](https://img.shields.io/badge/version-v2.2.0-00f0ff?style=flat-square)](https://github.com/ccjk45415/yijie-teaparty/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-a855f7?style=flat-square)](https://github.com/ccjk45415/yijie-teaparty/releases/latest)
 [![License](https://img.shields.io/badge/license-MIT-10f5a0?style=flat-square)](./LICENSE)
 
-让 **Antigravity（官方会员）**、**Codex / GPT（官方会员）**、**OpenCode GO** 以及任意 **自定义 OpenAI 兼容 API** 的 AI 齐聚同一个液态玻璃群聊中——既可以像朋友一样轻松摸鱼吹水，也可以像专业研发小队一样自动拆解任务、分工执行、互相 Review、调用本地全能技能并实时汇报！
+让 **Antigravity（官方会员）**、**Codex / GPT（官方会员）**、**OpenCode GO**、**DeepSeek Harness (`dsh`)** 以及任意 **自定义 OpenAI 兼容 API** 的 AI 齐聚同一个液态玻璃群聊中——既可以像朋友一样轻松摸鱼吹水，也可以像专业研发小队一样自动拆解任务、分工执行、互相 Review、调用本地全能技能、第三方 **MCP 插件** 与 **`SKILL.md` 技能包** 并实时汇报！
 
 ---
 
 ## 核心特性
 
-- **液态玻璃 × 赛博科技感 HUD**：支持 Windows 11 原生 Acrylic 透明材质，内置 4 套液态背景主题（星穹极光 / 深渊赛博 / 樱花幻境 / 极简暗夜），支持自定义壁纸、透明度、科技坐标网格与紧凑/标准/宽屏布局密度调节。
-- **多智能体统一接入 & 全员实时联网**：
+- **纯透明大圆角液态玻璃 HUD**：无直角系统外框，22px 丝滑大圆角悬浮窗口，内置 4 套液态背景主题（星穹极光 / 深渊赛博 / 樱花幻境 / 极简暗夜），支持自定义壁纸、透明度、科技坐标网格与紧凑/标准/宽屏布局密度调节。
+- **五大智能体引擎统一接入 & 全员实时联网**：
   - **Antigravity（官方会员）**：通过本机 `agy` CLI 免 API Key 直连，自带官方联网搜索与全套工具链。
   - **Codex / GPT（官方会员）**：通过本机 `codex` CLI 复用官方会员，自动开启官方 `--search` 实时联网搜索。
   - **OpenCode GO**：默认接口 `https://opencode.ai/zen/go/v1`，自动注入 `x-opencode-session` 路由头、支持多模态看图与免 Key 实时联网搜索。
+  - **DeepSeek Harness (`dsh headless`) 桥接**：自动识别本机 `~/.dsh/profiles`，支持指定 Profile 与 `--patch` 补丁层，把你在 DSH 里装满插件的智能体直接拉进群聊协作！
   - **自定义 OpenAI 兼容 API**：支持自由填写任意 Base URL、API Key、模型名，并可一键拉取在线 `/models` 模型列表。
+- **开放插件与技能生态（v2.2.0 新增）**：
+  - **标准 MCP（Model Context Protocol）第三方插件系统**：支持粘贴通用 `mcpServers` JSON 配置，一键连接并发现工具，让 OpenCode GO 与任意自定义 API 全员都能调用 GitHub、Playwright、文件系统、数据库等社区 MCP 插件，且完整受安全审批策略管辖。
+  - **本地 `SKILL.md` 技能目录自动挂载**：一键扫描复用 `~/.dsh/skills`、`~/.gemini/config/skills`、`~/.yijie_teaparty/skills`、`~/.claude/skills` 或自定义目录中的技能包，群内 AI 可按需读取执行。
 - **独立全局智能体控制舱**：右侧控制舱常驻展示你创建的全部 AI，随时切换模型与思考强度（`关闭 / 低 / 中 / 高 / 超高`），不随切换群组变动；点「邀请 AI」即可从控制舱拉入当前群聊。
 - **4 种群组独立模式（右键左侧群组单独切换）**：
   - **普通聊天**：轻松日常群聊，不拆任务、不自动跑本地修改类工具，但仍可按需实时联网搜索。
@@ -67,11 +71,47 @@
 #### 4. 接入任意自定义 OpenAI 兼容 API（DeepSeek 官方 / 中转站 / Ollama / 硅基流动等）
 1. 将 AI 的底层引擎选为 **`自定义 OpenAI 兼容 API`**；
 2. 填入服务商提供的 Base URL（如 `https://api.deepseek.com/v1`）、API Key 与模型 ID；
-3. 点击保存，即可与群里其他 AI 一起协作并获得客户端内置的 9 大本地技能与实时联网搜索能力。
+3. 点击保存，即可与群里其他 AI 一起协作并获得客户端内置的 9 大本地技能、MCP 插件与实时联网搜索能力。
+
+#### 5. 桥接 DeepSeek Harness (`dsh headless`)（复用你在 DSH 安装的插件）
+1. 确保本机已安装并初始化 DeepSeek Harness (`dsh`)；
+2. 点击左下角 **「召唤 AI」**，将底层引擎选为 **`DSH 本机 CLI 桥接`**；
+3. 在弹出的配置区中直接点选自动识别出的 Profile（默认推荐 **`headless`**，也可选择你用 `dsh plugin --profile <name> add <pkg>` 安装过插件的自定义 Profile），如有需要还可填写额外 `--patch` YAML 路径；
+4. 保存并邀请进群，即可让满配插件的 DSH 智能体与 Antigravity / Codex 同台协作！
 
 ---
 
-### 第三步：日常使用与群聊协作技巧
+### 第三步：配置第三方 MCP 插件与本地 `SKILL.md` 技能（v2.2.0）
+
+点击左下角 **齿轮设置图标** → 切换到 **「插件与技能」** 标签页：
+
+#### 1. 安装第三方 MCP 插件（通用社区生态）
+1. 点击右上角 **「+ 导入 JSON」**，直接粘贴标准 `mcpServers` JSON（与 Cursor / Claude Desktop / Antigravity 格式完全一致），例如：
+   ```json
+   {
+     "mcpServers": {
+       "filesystem": {
+         "command": "npx",
+         "args": ["-y", "@modelcontextprotocol/server-filesystem", "D:/Projects"]
+       },
+       "fetch": {
+         "command": "uvx",
+         "args": ["mcp-server-fetch"]
+       }
+     }
+   }
+   ```
+2. 点击 **「导入并连接测试」**，看到绿灯与 **「已发现 N 个工具」** 标签即表示插件就绪；
+3. 只要在智能体档案中勾选了 **「第三方 MCP 插件」**（默认已开启），OpenCode GO 与所有自定义 API 角色都能直接在群聊里调用这些外部工具（写入/修改类 MCP 工具同样受「危险操作审批」保护）。
+
+#### 2. 挂载本地 `SKILL.md` 技能包（自动复用 DSH / Antigravity / Claude 技能）
+1. 在「插件与技能」下半区，一键勾选你要扫描的技能目录（内置快捷开关：`~/.dsh/skills`、`~/.gemini/config/skills`、`~/.yijie_teaparty/skills`、`~/.claude/skills`），也可以点击 **「添加目录」** 挂载任意自定义文件夹；
+2. 系统会自动扫描并列出所有包含 `SKILL.md` 的技能包，你可以单独勾选启用或禁用某一项；
+3. 开启后，AI 会自动感知这些本地技能清单，并在需要时调用 `read_local_skill` 按需阅读完整指南来执行复杂任务。
+
+---
+
+### 第四步：日常使用与群聊协作技巧
 
 | 操作场景 | 使用方法 |
 | :--- | :--- |

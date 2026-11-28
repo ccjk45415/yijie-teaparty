@@ -24,6 +24,12 @@ contextBridge.exposeInMainWorld('teaparty', {
   checkUpdate: (repo) => ipcRenderer.invoke('app:checkUpdate', repo),
   getAppVersion: () => ipcRenderer.invoke('app:getVersion'),
 
+  // MCP 第三方插件、本地 SKILL.md 与 DSH Profile 管理
+  syncMcpServers: (servers) => ipcRenderer.invoke('mcp:sync', servers),
+  getMcpStatuses: (servers) => ipcRenderer.invoke('mcp:statuses', servers),
+  scanLocalSkills: (dirs) => ipcRenderer.invoke('skills:scan', dirs),
+  listDshProfiles: () => ipcRenderer.invoke('dsh:listProfiles'),
+
   // 运行单个智能体（流式事件通过 onAgentEvent 推送）
   runAgentTurn: (payload) => ipcRenderer.invoke('agent:runTurn', payload),
   cancelAllAgents: () => ipcRenderer.invoke('agent:cancelAll'),

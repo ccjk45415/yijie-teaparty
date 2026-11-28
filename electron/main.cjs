@@ -4,6 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const { spawn, execFile } = require('child_process');
 const crypto = require('crypto');
+const { DEFAULT_SKILL_DIRS, scanLocalSkills, listDshProfiles, mcpManager } = require('./mcp_skills.cjs');
 
 let mainWindow = null;
 const activeChildren = new Set();
@@ -61,6 +62,7 @@ app.whenReady().then(() => {
 
 app.on('window-all-closed', () => {
   cancelAllRunning();
+  mcpManager.closeAll();
   if (process.platform !== 'darwin') app.quit();
 });
 
@@ -98,6 +100,7 @@ ipcMain.handle('win:toggleMaximize', () => {
 });
 ipcMain.handle('win:close', () => {
   cancelAllRunning();
+  mcpManager.closeAll();
   app.quit();
 });
 
@@ -288,6 +291,23 @@ ipcMain.handle('agent:resolveApproval', (_ev, { id, approved }) => {
   return true;
 });
 
+// ==================== MCP / 本地 Skills / DSH Profiles IPC ====================
+ipcMain.handle('mcp:sync', async (_ev, servers) => {
+  return await mcpManager.syncServers(Array.isArray(servers) ? servers : []);
+});
+
+ipcMain.handle('mcp:statuses', (_ev, servers) => {
+  return mcpManager.getStatuses(Array.isArray(servers) ? servers : []);
+});
+
+ipcMain.handle('skills:scan', (_ev, dirs) => {
+  return scanLocalSkills(dirs);
+});
+
+ipcMain.handle('dsh:listProfiles', () => {
+  return listDshProfiles();
+});
+
 // ==================== 技能工具定义与执行 ====================
 function isImagePath(fp) {
   const ext = path.extname(String(fp || '')).toLowerCase();
@@ -460,6 +480,25 @@ function buildOpenAiTools(skills = {}) {
       },
     });
   }
+  if (skills.localSkills !== false) {
+    tools.push({
+      type: 'function',
+      function: {
+        name: 'read_local_skill',
+        description: '读取已挂载的本地 SKILL.md 技能完整使用说明（传入技能名称或文件路径）',
+        parameters: {
+          type: 'object',
+          properties: {
+            skill: { type: 'string', description: '技能名称（如 brainstorming）或完整 SKILL.md 路径' },
+          },
+          required: ['skill'],
+        },
+      },
+    });
+  }
+  if (skills.mcpPlugins !== false) {
+    tools.push(...mcpManager.getOpenAiTools());
+  }
   return tools;
 }
 
@@ -470,6 +509,14 @@ function resolveWorkspacePath(raw, workspace) {
 }
 
 function isWriteTool(name) {
+  if (mcpManager.isMcpTool(name)) {
+    const meta = mcpManager.getToolMeta(name);
+    const orig = String(meta?.originalName || '').toLowerCase();
+    if (/^(get|list|read|search|query|fetch|find|describe|inspect|show|check)[_-]?/.test(orig)) {
+      return false;
+    }
+    return true;
+  }
   return ![
     'fs_list_dir',
     'fs_read_file',
@@ -478,11 +525,18 @@ function isWriteTool(name) {
     'web_fetch',
     'git_status_diff',
     'system_clipboard_tool',
+    'read_local_skill',
   ].includes(name);
 }
 
 function summarizeTool(name, args = {}) {
+  if (mcpManager.isMcpTool(name)) {
+    const meta = mcpManager.getToolMeta(name);
+    return `MCP 插件 [${meta?.serverName || 'MCP'}]：${meta?.originalName || name}`;
+  }
   switch (name) {
+    case 'read_local_skill':
+      return `读取本地技能：${args.skill || ''}`;
     case 'fs_list_dir':
       return `浏览目录：${args.path || '(工作区)'}`;
     case 'fs_read_file':
@@ -513,6 +567,28 @@ function summarizeTool(name, args = {}) {
 function executeLocalTool(name, args, workspace, settings) {
   return new Promise((resolve) => {
     try {
+      if (mcpManager.isMcpTool(name)) {
+        mcpManager.executeTool(name, args).then(resolve).catch((e) => resolve(`MCP 执行异常：${e.message || e}`));
+        return;
+      }
+      if (name === 'read_local_skill') {
+        const query = String(args.skill || '').trim();
+        if (!query) return resolve('错误：请提供技能名称或路径');
+        if (fs.existsSync(query)) {
+          return resolve(fs.readFileSync(query, 'utf8').slice(0, 16000));
+        }
+        const all = scanLocalSkills(settings?.skillDirs || DEFAULT_SKILL_DIRS);
+        const disabled = new Set(settings?.disabledSkillIds || []);
+        const hit = all.find(
+          (s) =>
+            !disabled.has(s.id) &&
+            (s.name.toLowerCase() === query.toLowerCase() ||
+              s.filePath.toLowerCase() === query.toLowerCase() ||
+              s.name.toLowerCase().includes(query.toLowerCase()))
+        );
+        if (!hit) return resolve(`未找到匹配的本地技能：${query}`);
+        return resolve(`# 本地技能：${hit.name}\n路径：${hit.filePath}\n\n${fs.readFileSync(hit.filePath, 'utf8').slice(0, 16000)}`);
+      }
       if (name === 'fs_list_dir') {
         const target = resolveWorkspacePath(args.path, workspace);
         if (!fs.existsSync(target)) return resolve(`错误：目录不存在 (${target})`);
@@ -698,11 +774,23 @@ function buildIdentityHeader(agent, group, groupMembers, settings) {
   );
 }
 
+function buildMountedSkillsPrompt(agent, settings) {
+  if (agent?.skills?.localSkills === false) return '';
+  const all = scanLocalSkills(settings?.skillDirs || DEFAULT_SKILL_DIRS);
+  const disabled = new Set(settings?.disabledSkillIds || []);
+  const active = all.filter((s) => !disabled.has(s.id)).slice(0, 40);
+  if (!active.length) return '';
+  const list = active.map((s) => `- ${s.name}: ${s.description} (${s.filePath})`).join('\n');
+  return `\n【已挂载本地 SKILL.md 技能包（共 ${active.length} 项，需要时可调用 read_local_skill 或读取对应路径）】\n${list}`;
+}
+
 function composeContextPrompt(agent, group, groupMembers, history, extraDirective, settings) {
   const recent = (history || []).slice(-24);
   const lines = [buildIdentityHeader(agent, group, groupMembers, settings)];
   if (group.workspacePath) lines.push(`【绑定工作区】${group.workspacePath}`);
   if (agent.systemPrompt) lines.push(`【人设与风格补充】${agent.systemPrompt}`);
+  const skillsHint = buildMountedSkillsPrompt(agent, settings);
+  if (skillsHint) lines.push(skillsHint);
   if (extraDirective) lines.push(`【本轮指令】${extraDirective}`);
   lines.push('\n--- 近期群聊记录 ---');
   for (const m of recent) {
@@ -1034,6 +1122,16 @@ async function runOpenAiCompatible(turnId, agent, group, groupMembers, history, 
     const base = String(agent.baseUrl || '').trim().replace(/\/+$/, '');
     const endpoint = base.endsWith('/chat/completions') ? base : `${base}/chat/completions`;
     const identityHeader = buildIdentityHeader(agent, group, groupMembers, settings);
+    const skillsHint = buildMountedSkillsPrompt(agent, settings);
+
+    if (agent.skills?.mcpPlugins !== false && Array.isArray(settings?.mcpServers) && settings.mcpServers.some((s) => s.enabled !== false)) {
+      const currentStatuses = mcpManager.getStatuses(settings.mcpServers);
+      const needSync = currentStatuses.some((st) => st.status === 'disconnected');
+      if (needSync) {
+        emitEvent({ turnId, type: 'status', text: '正在连接已启用的 MCP 第三方插件...' });
+        await mcpManager.syncServers(settings.mcpServers);
+      }
+    }
 
     const messages = [
       {
@@ -1041,6 +1139,7 @@ async function runOpenAiCompatible(turnId, agent, group, groupMembers, history, 
         content:
           `${identityHeader}\n` +
           `【人设与风格补充】${agent.systemPrompt || ''}\n` +
+          `${skillsHint ? `${skillsHint}\n` : ''}` +
           `${group.workspacePath ? `绑定工作区：${group.workspacePath}。\n` : ''}` +
           `${extraDirective ? `本轮指令：${extraDirective}\n` : ''}` +
           `请始终以「${agent.name}」本人的第一人称身份使用简体中文回复。`,
@@ -1096,6 +1195,8 @@ async function runOpenAiCompatible(turnId, agent, group, groupMembers, history, 
             gitTools: false,
             systemClipboard: false,
             webFetch: agent.skills?.webFetch !== false,
+            localSkills: agent.skills?.localSkills !== false,
+            mcpPlugins: agent.skills?.mcpPlugins !== false,
           })
         : buildOpenAiTools(agent.skills);
     const sessionId = `ses_${group.id}_${agent.id}`;
@@ -1275,31 +1376,101 @@ async function runOpenAiCompatible(turnId, agent, group, groupMembers, history, 
   }
 }
 
-// 4. 本机 DSH CLI
+// 4. 本机 DeepSeek Harness (dsh headless) CLI 桥接
 function runDshCli(turnId, agent, group, groupMembers, history, extraDirective, settings) {
   return new Promise((resolve) => {
-    emitEvent({ turnId, type: 'status', text: '正在连接本机 DSH CLI...' });
+    const profile = String(agent.dshProfile || 'headless').trim() || 'headless';
+    emitEvent({ turnId, type: 'status', text: `正在连接本机 DeepSeek Harness (profile: ${profile})...` });
     const prompt = composeContextPrompt(agent, group, groupMembers, history, extraDirective, settings);
     const exe = settings?.dshPath || 'dsh';
-    const child = spawn(
-      'powershell',
-      ['-NoProfile', '-Command', `& "${exe}" --profile ${agent.dshProfile || 'desktop'}`],
-      {
-        cwd: group.workspacePath && fs.existsSync(group.workspacePath) ? group.workspacePath : undefined,
-        windowsHide: true,
-      }
-    );
+    const cliArgs = ['--profile', profile];
+    if (agent.dshPatchPath && String(agent.dshPatchPath).trim()) {
+      cliArgs.push('--patch', String(agent.dshPatchPath).trim());
+    }
+    cliArgs.push('--json', '-');
+
+    const child = spawn(exe, cliArgs, {
+      cwd: group.workspacePath && fs.existsSync(group.workspacePath) ? group.workspacePath : undefined,
+      shell: process.platform === 'win32',
+      windowsHide: true,
+    });
     activeChildren.add(child);
     child.stdin.write(prompt);
     child.stdin.end();
+
     let fullText = '';
+    let buf = '';
+    let stderr = '';
+
+    const handleLine = (line) => {
+      const t = line.trim();
+      if (!t) return;
+      if (t.startsWith('{') && t.endsWith('}')) {
+        try {
+          const obj = JSON.parse(t);
+          const thought = obj.reasoning || obj.thinking || obj.thought_delta || obj.delta?.reasoning;
+          if (thought) emitEvent({ turnId, type: 'thought', delta: String(thought) });
+
+          const deltaText =
+            obj.text_delta ||
+            obj.delta?.content ||
+            obj.delta?.text ||
+            (obj.type === 'text' && typeof obj.text === 'string' ? obj.text : '') ||
+            (obj.type === 'assistant_message' && typeof obj.content === 'string' ? obj.content : '') ||
+            (obj.type === 'final' && typeof obj.message === 'string' ? obj.message : '') ||
+            (typeof obj.result === 'string' ? obj.result : '');
+
+          if (deltaText) {
+            fullText += deltaText;
+            emitEvent({ turnId, type: 'text', delta: deltaText });
+            return;
+          }
+
+          if (obj.tool || obj.tool_name || obj.type === 'tool_call' || obj.type === 'tool_start') {
+            const tName = obj.tool_name || obj.tool?.name || obj.name || 'dsh_tool';
+            emitEvent({
+              turnId,
+              type: 'tool_start',
+              record: {
+                id: obj.id || crypto.randomUUID(),
+                toolName: tName,
+                category: 'shell',
+                summary: `DSH 插件/技能：${tName}`,
+                argumentsText: obj.arguments ? JSON.stringify(obj.arguments) : '',
+                status: 'running',
+              },
+            });
+            return;
+          }
+          if (obj.type === 'error' || obj.error) {
+            emitEvent({ turnId, type: 'error', message: obj.message || obj.error?.message || String(obj.error) });
+            return;
+          }
+          return;
+        } catch (_) {}
+      }
+      fullText += `${line}\n`;
+      emitEvent({ turnId, type: 'text', delta: `${line}\n` });
+    };
+
     child.stdout.on('data', (d) => {
-      const s = d.toString('utf8');
-      fullText += s;
-      emitEvent({ turnId, type: 'text', delta: s });
+      buf += d.toString('utf8');
+      const lines = buf.split(/\r?\n/);
+      buf = lines.pop() || '';
+      for (const l of lines) handleLine(l);
     });
-    child.on('close', () => {
+    child.stderr.on('data', (d) => (stderr += d.toString('utf8')));
+    child.on('error', (err) => {
       activeChildren.delete(child);
+      emitEvent({ turnId, type: 'error', message: `无法调用 DSH CLI：${err.message}` });
+      resolve(fullText);
+    });
+    child.on('close', (code) => {
+      if (buf.trim()) handleLine(buf);
+      activeChildren.delete(child);
+      if (code !== 0 && !fullText && stderr.trim()) {
+        emitEvent({ turnId, type: 'error', message: `DSH 退出 (${code})：${stderr.trim().slice(0, 800)}` });
+      }
       resolve(fullText);
     });
   });

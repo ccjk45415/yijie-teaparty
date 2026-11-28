@@ -20,6 +20,8 @@ import {
   Info,
   RefreshCw,
   ExternalLink,
+  Puzzle,
+  BookOpen,
 } from 'lucide-react';
 import {
   AgentEngineType,
@@ -33,6 +35,9 @@ import {
   ENGINE_META,
   GITHUB_REPO,
   LayoutDensity,
+  LocalSkillItem,
+  McpServerConfig,
+  McpServerStatus,
   MODE_META,
   NEON_SWATCHES,
   PermissionPolicy,
@@ -116,7 +121,9 @@ export function AgentEditorModal({
     existing?.baseUrl || ENGINE_META[existing?.engineType || 'dshOpenCode'].defaultBaseUrl || 'https://opencode.ai/zen/go/v1'
   );
   const [apiKey, setApiKey] = useState(existing?.apiKey || '');
-  const [dshProfile, setDshProfile] = useState(existing?.dshProfile || 'desktop');
+  const [dshProfile, setDshProfile] = useState(existing?.dshProfile || 'headless');
+  const [dshPatchPath, setDshPatchPath] = useState(existing?.dshPatchPath || '');
+  const [dshProfilesList, setDshProfilesList] = useState<string[]>(['headless']);
   const [systemPrompt, setSystemPrompt] = useState(existing?.systemPrompt || '');
   const [permissionPolicy, setPermissionPolicy] = useState<PermissionPolicy>(existing?.permissionPolicy || 'askOnWrite');
   const [skills, setSkills] = useState({
@@ -129,7 +136,17 @@ export function AgentEditorModal({
     webFetch: existing?.skills?.webFetch ?? true,
     gitTools: existing?.skills?.gitTools ?? true,
     systemClipboard: existing?.skills?.systemClipboard ?? true,
+    mcpPlugins: existing?.skills?.mcpPlugins ?? true,
+    localSkills: existing?.skills?.localSkills ?? true,
   });
+
+  useEffect(() => {
+    if (engineType === 'dshCli') {
+      window.teaparty.listDshProfiles().then((list) => {
+        if (Array.isArray(list) && list.length) setDshProfilesList(list);
+      });
+    }
+  }, [engineType]);
   const [hideKey, setHideKey] = useState(true);
   const [remoteModels, setRemoteModels] = useState<string[]>(existing?.modelPresets || []);
   const [fetchMsg, setFetchMsg] = useState('');
@@ -360,16 +377,42 @@ export function AgentEditorModal({
           )}
 
           {engineType === 'dshCli' && (
-            <input
-              value={dshProfile}
-              onChange={(e) => setDshProfile(e.target.value)}
-              placeholder="DSH Profile 名称（如 desktop / web）"
-              className="w-full px-3 py-2 rounded-xl bg-black/35 border border-white/15 text-sm outline-none"
-            />
+            <div className="space-y-2.5 p-3 rounded-xl bg-black/25 border border-white/10">
+              <div className="text-[11px] text-violet-300 font-semibold">
+                DeepSeek Harness (dsh headless) 桥接配置 · 自动复用该 Profile 下已安装的 DSH 插件
+              </div>
+              <input
+                value={dshProfile}
+                onChange={(e) => setDshProfile(e.target.value)}
+                placeholder="DSH Profile 名称（推荐 headless，或你在 ~/.dsh/profiles 里的配置名）"
+                className="w-full px-3 py-2 rounded-lg bg-black/40 border border-white/15 text-xs outline-none"
+              />
+              <div className="flex flex-wrap gap-1.5">
+                {dshProfilesList.map((p) => (
+                  <button
+                    key={p}
+                    onClick={() => setDshProfile(p)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] border cursor-pointer transition ${
+                      dshProfile === p
+                        ? 'bg-violet-400/25 border-violet-400 text-white font-semibold'
+                        : 'bg-white/5 border-white/10 text-slate-300 hover:border-white/30'
+                    }`}
+                  >
+                    {p}
+                  </button>
+                ))}
+              </div>
+              <input
+                value={dshPatchPath}
+                onChange={(e) => setDshPatchPath(e.target.value)}
+                placeholder="可选：额外 --patch 补丁 YAML 路径（留空则仅加载该 Profile）"
+                className="w-full px-3 py-2 rounded-lg bg-black/40 border border-white/15 text-xs outline-none"
+              />
+            </div>
           )}
 
           <div>
-            <div className="text-xs text-slate-400 mb-1.5">智能体技能与插件矩阵（9 大常用技能）</div>
+            <div className="text-xs text-slate-400 mb-1.5">智能体技能与插件矩阵（内置技能 + 第三方插件）</div>
             <div className="flex flex-wrap gap-2">
               {(
                 [
@@ -382,6 +425,8 @@ export function AgentEditorModal({
                   ['desktopControl', '电脑控制'],
                   ['adb', 'ADB 安卓'],
                   ['systemClipboard', '系统与剪贴板'],
+                  ['mcpPlugins', '第三方 MCP 插件'],
+                  ['localSkills', '本地 SKILL.md 技能'],
                 ] as const
               ).map(([k, label]) => {
                 const on = Boolean(skills[k]);
@@ -447,7 +492,8 @@ export function AgentEditorModal({
                   systemPrompt: systemPrompt.trim(),
                   baseUrl: baseUrl.trim(),
                   apiKey: apiKey.trim(),
-                  dshProfile: dshProfile.trim(),
+                  dshProfile: dshProfile.trim() || 'headless',
+                  dshPatchPath: dshPatchPath.trim(),
                   skills,
                   permissionPolicy,
                 });
@@ -679,12 +725,89 @@ export function SettingsModal({
     showTechGrid: true,
     layoutDensity: 'standard',
     githubRepo: GITHUB_REPO,
+    mcpServers: [],
+    skillDirs: ['~/.dsh/skills', '~/.gemini/config/skills', '~/.yijie_teaparty/skills', '~/.claude/skills'],
+    disabledSkillIds: [],
     ...settings,
   });
-  const [tab, setTab] = useState<'general' | 'appearance' | 'engines' | 'about'>('general');
+  const [tab, setTab] = useState<'general' | 'appearance' | 'engines' | 'plugins' | 'about'>('general');
   const [checking, setChecking] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [mcpStatuses, setMcpStatuses] = useState<McpServerStatus[]>([]);
+  const [syncingMcp, setSyncingMcp] = useState(false);
+  const [showJsonImport, setShowJsonImport] = useState(false);
+  const [mcpJsonInput, setMcpJsonInput] = useState(
+    '{\n  "mcpServers": {\n    "filesystem": {\n      "command": "npx",\n      "args": ["-y", "@modelcontextprotocol/server-filesystem", "D:/Projects"]\n    }\n  }\n}'
+  );
+  const [mcpImportErr, setMcpImportErr] = useState('');
+  const [localSkills, setLocalSkills] = useState<LocalSkillItem[]>([]);
+  const [scanningSkills, setScanningSkills] = useState(false);
+  const [customSkillDir, setCustomSkillDir] = useState('');
   const lang = form.language || 'zh-CN';
+
+  useEffect(() => {
+    if (tab === 'plugins') {
+      window.teaparty.getMcpStatuses(form.mcpServers || []).then((st) => {
+        if (Array.isArray(st)) setMcpStatuses(st);
+      });
+      setScanningSkills(true);
+      window.teaparty.scanLocalSkills(form.skillDirs).then((list) => {
+        setLocalSkills(Array.isArray(list) ? list : []);
+        setScanningSkills(false);
+      });
+    }
+  }, [tab]);
+
+  const handleSyncMcp = async (targetServers?: McpServerConfig[]) => {
+    setSyncingMcp(true);
+    const list = targetServers ?? form.mcpServers ?? [];
+    const st = await window.teaparty.syncMcpServers(list);
+    setMcpStatuses(Array.isArray(st) ? st : []);
+    setSyncingMcp(false);
+  };
+
+  const handleImportMcpJson = () => {
+    setMcpImportErr('');
+    try {
+      const parsed = JSON.parse(mcpJsonInput);
+      const map = parsed?.mcpServers && typeof parsed.mcpServers === 'object' ? parsed.mcpServers : parsed;
+      const incoming: McpServerConfig[] = [];
+      for (const [key, val] of Object.entries(map || {})) {
+        const cfg = val as any;
+        if (!cfg || typeof cfg !== 'object' || !cfg.command) continue;
+        incoming.push({
+          id: key,
+          name: cfg.name || key,
+          enabled: cfg.disabled === true ? false : true,
+          command: String(cfg.command),
+          args: Array.isArray(cfg.args) ? cfg.args.map(String) : [],
+          env: cfg.env && typeof cfg.env === 'object' ? cfg.env : undefined,
+        });
+      }
+      if (!incoming.length) {
+        setMcpImportErr('未识别到包含 command 字段的 MCP 服务器配置');
+        return;
+      }
+      const merged = [...(form.mcpServers || [])];
+      for (const item of incoming) {
+        const idx = merged.findIndex((x) => x.id === item.id);
+        if (idx >= 0) merged[idx] = item;
+        else merged.push(item);
+      }
+      setForm({ ...form, mcpServers: merged });
+      setShowJsonImport(false);
+      handleSyncMcp(merged);
+    } catch (e: any) {
+      setMcpImportErr(`JSON 格式错误：${e?.message || e}`);
+    }
+  };
+
+  const handleScanSkills = async (dirs?: string[]) => {
+    setScanningSkills(true);
+    const list = await window.teaparty.scanLocalSkills(dirs ?? form.skillDirs);
+    setLocalSkills(Array.isArray(list) ? list : []);
+    setScanningSkills(false);
+  };
 
   const handleCheckUpdate = async () => {
     setChecking(true);
@@ -697,6 +820,7 @@ export function SettingsModal({
     { id: 'general' as const, label: tr(lang, 'tabGeneral'), icon: Globe },
     { id: 'appearance' as const, label: tr(lang, 'tabAppearance'), icon: Palette },
     { id: 'engines' as const, label: tr(lang, 'tabEngines'), icon: Cpu },
+    { id: 'plugins' as const, label: tr(lang, 'tabPlugins'), icon: Puzzle },
     { id: 'about' as const, label: tr(lang, 'tabAbout'), icon: Info },
   ];
 
@@ -927,6 +1051,249 @@ export function SettingsModal({
                     className="mt-1 w-full px-3 py-2 rounded-xl bg-black/35 border border-white/15 text-xs text-white outline-none"
                   />
                 </label>
+              </div>
+            )}
+
+            {tab === 'plugins' && (
+              <div className="space-y-5">
+                {/* 1. 标准 MCP 第三方插件 */}
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <div className="text-xs font-bold text-cyan-300 flex items-center gap-1.5">
+                        <Puzzle size={14} /> 标准 MCP 第三方插件 (Model Context Protocol)
+                      </div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        兼容 Cursor / Claude / Antigravity / DSH 的 mcpServers JSON 格式，接入后 OpenCode GO 与自定义 API 全员可用
+                      </div>
+                    </div>
+                    <div className="flex gap-1.5 shrink-0">
+                      <button
+                        onClick={() => setShowJsonImport(!showJsonImport)}
+                        className="px-2.5 py-1.5 rounded-lg bg-cyan-400/20 border border-cyan-400/45 text-cyan-200 text-[11px] font-semibold cursor-pointer hover:bg-cyan-400/30"
+                      >
+                        + 导入 JSON
+                      </button>
+                      <button
+                        disabled={syncingMcp}
+                        onClick={() => handleSyncMcp()}
+                        className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/5 border border-white/15 text-slate-200 text-[11px] cursor-pointer hover:bg-white/10"
+                      >
+                        <RefreshCw size={12} className={syncingMcp ? 'animate-spin' : ''} />
+                        {syncingMcp ? '连接中...' : '测试连接'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {showJsonImport && (
+                    <div className="p-3 rounded-xl bg-black/40 border border-cyan-400/35 space-y-2">
+                      <textarea
+                        value={mcpJsonInput}
+                        onChange={(e) => setMcpJsonInput(e.target.value)}
+                        rows={6}
+                        className="w-full p-2.5 rounded-lg bg-black/50 border border-white/15 text-[11px] font-mono text-cyan-100 outline-none"
+                      />
+                      {mcpImportErr && <div className="text-[11px] text-rose-400">{mcpImportErr}</div>}
+                      <div className="flex justify-end gap-2">
+                        <button
+                          onClick={() => setShowJsonImport(false)}
+                          className="px-3 py-1 rounded-lg text-[11px] text-slate-400 cursor-pointer"
+                        >
+                          取消
+                        </button>
+                        <button
+                          onClick={handleImportMcpJson}
+                          className="px-3.5 py-1 rounded-lg bg-cyan-400 text-slate-950 font-bold text-[11px] cursor-pointer"
+                        >
+                          导入并连接测试
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {(form.mcpServers || []).length === 0 ? (
+                    <div className="p-3 rounded-xl bg-black/25 border border-white/10 text-[11px] text-slate-400">
+                      暂未配置第三方 MCP 插件。点击右上角「+ 导入 JSON」即可粘贴标准 mcpServers 配置。
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {(form.mcpServers || []).map((srv) => {
+                        const st = mcpStatuses.find((x) => x.id === srv.id);
+                        const isConn = st?.status === 'connected';
+                        const isErr = st?.status === 'error';
+                        return (
+                          <div key={srv.id} className="p-3 rounded-xl bg-black/30 border border-white/10 space-y-1.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span
+                                  className={`w-2 h-2 rounded-full shrink-0 ${
+                                    !srv.enabled
+                                      ? 'bg-slate-500'
+                                      : isConn
+                                        ? 'bg-emerald-400 shadow-[0_0_8px_#34d399]'
+                                        : isErr
+                                          ? 'bg-rose-400'
+                                          : 'bg-amber-400'
+                                  }`}
+                                />
+                                <span className="text-xs font-bold text-white truncate">{srv.name}</span>
+                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/5 text-slate-400 font-mono truncate">
+                                  {srv.command} {(srv.args || []).join(' ')}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <input
+                                  type="checkbox"
+                                  checked={srv.enabled !== false}
+                                  onChange={(e) => {
+                                    const next = (form.mcpServers || []).map((x) =>
+                                      x.id === srv.id ? { ...x, enabled: e.target.checked } : x
+                                    );
+                                    setForm({ ...form, mcpServers: next });
+                                  }}
+                                  className="accent-cyan-400 cursor-pointer"
+                                />
+                                <button
+                                  onClick={() => {
+                                    const next = (form.mcpServers || []).filter((x) => x.id !== srv.id);
+                                    setForm({ ...form, mcpServers: next });
+                                  }}
+                                  className="text-rose-400 hover:text-rose-300 cursor-pointer"
+                                  title="删除插件"
+                                >
+                                  <Trash2 size={13} />
+                                </button>
+                              </div>
+                            </div>
+                            {isErr && <div className="text-[11px] text-rose-300 break-all">连接失败：{st?.error}</div>}
+                            {isConn && (
+                              <div className="flex flex-wrap gap-1 pt-0.5">
+                                <span className="text-[10px] text-emerald-300 mr-1">
+                                  已发现 {st.tools.length} 个工具：
+                                </span>
+                                {st.tools.slice(0, 10).map((t) => (
+                                  <span
+                                    key={t.name}
+                                    title={t.description}
+                                    className="px-1.5 py-0.5 rounded bg-emerald-400/15 border border-emerald-400/30 text-[10px] text-emerald-200 font-mono"
+                                  >
+                                    {t.name}
+                                  </span>
+                                ))}
+                                {st.tools.length > 10 && (
+                                  <span className="text-[10px] text-slate-400">+{st.tools.length - 10} 更多</span>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* 2. 本地 SKILL.md 技能目录自动挂载 */}
+                <div className="space-y-2.5 pt-3 border-t border-white/10">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <div className="text-xs font-bold text-violet-300 flex items-center gap-1.5">
+                        <BookOpen size={14} /> 本地 SKILL.md 技能目录（自动复用 DSH / Antigravity / Claude 技能）
+                      </div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        已扫描到 <span className="text-violet-300 font-bold">{localSkills.length}</span> 个本地技能包，AI 对话时可按需读取执行
+                      </div>
+                    </div>
+                    <button
+                      disabled={scanningSkills}
+                      onClick={() => handleScanSkills()}
+                      className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/5 border border-white/15 text-slate-200 text-[11px] cursor-pointer hover:bg-white/10 shrink-0"
+                    >
+                      <RefreshCw size={12} className={scanningSkills ? 'animate-spin' : ''} /> 重新扫描
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    {['~/.dsh/skills', '~/.gemini/config/skills', '~/.yijie_teaparty/skills', '~/.claude/skills'].map(
+                      (dir) => {
+                        const dirs = form.skillDirs || [];
+                        const active = dirs.includes(dir);
+                        return (
+                          <button
+                            key={dir}
+                            onClick={() => {
+                              const next = active ? dirs.filter((d) => d !== dir) : [...dirs, dir];
+                              setForm({ ...form, skillDirs: next });
+                              handleScanSkills(next);
+                            }}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-mono border cursor-pointer transition ${
+                              active
+                                ? 'bg-violet-400/20 border-violet-400/60 text-violet-200'
+                                : 'bg-white/5 border-white/10 text-slate-400'
+                            }`}
+                          >
+                            {active ? '✓ ' : '+ '}
+                            {dir}
+                          </button>
+                        );
+                      }
+                    )}
+                  </div>
+
+                  <div className="flex gap-2">
+                    <input
+                      value={customSkillDir}
+                      onChange={(e) => setCustomSkillDir(e.target.value)}
+                      placeholder="添加自定义技能目录路径..."
+                      className="flex-1 px-3 py-1.5 rounded-lg bg-black/35 border border-white/15 text-xs text-white outline-none"
+                    />
+                    <button
+                      onClick={async () => {
+                        const picked = customSkillDir.trim() || (await window.teaparty.pickDirectory());
+                        if (!picked) return;
+                        const dirs = Array.from(new Set([...(form.skillDirs || []), picked]));
+                        setForm({ ...form, skillDirs: dirs });
+                        setCustomSkillDir('');
+                        handleScanSkills(dirs);
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-violet-400/20 border border-violet-400/45 text-violet-200 text-xs cursor-pointer"
+                    >
+                      添加目录
+                    </button>
+                  </div>
+
+                  {localSkills.length > 0 && (
+                    <div className="max-h-40 overflow-y-auto space-y-1.5 pr-1">
+                      {localSkills.map((sk) => {
+                        const disabled = (form.disabledSkillIds || []).includes(sk.id);
+                        return (
+                          <label
+                            key={sk.id}
+                            className="flex items-start gap-2.5 p-2 rounded-xl bg-black/25 border border-white/10 cursor-pointer hover:border-white/20"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={!disabled}
+                              onChange={(e) => {
+                                const cur = new Set(form.disabledSkillIds || []);
+                                if (e.target.checked) cur.delete(sk.id);
+                                else cur.add(sk.id);
+                                setForm({ ...form, disabledSkillIds: Array.from(cur) });
+                              }}
+                              className="mt-0.5 accent-violet-400"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-2">
+                                <span className="text-xs font-semibold text-white truncate">{sk.name}</span>
+                                <span className="text-[10px] text-slate-400 font-mono truncate">{sk.sourceDir}</span>
+                              </div>
+                              <div className="text-[11px] text-slate-400 truncate">{sk.description}</div>
+                            </div>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               </div>
             )}
 
