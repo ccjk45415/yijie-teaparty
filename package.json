@@ -1,0 +1,65 @@
+{
+  "name": "yijie-teaparty",
+  "productName": "异界茶话会",
+  "version": "2.1.0",
+  "description": "异界茶话会 · 液态玻璃多智能体协作桌面客户端 (Electron + React + TypeScript)",
+  "license": "MIT",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev": "vite",
+    "build:web": "vite build",
+    "build:win": "vite build && electron-builder --win nsis dir",
+    "start": "electron ."
+  },
+  "build": {
+    "appId": "com.yijie.teaparty",
+    "productName": "异界茶话会",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        },
+        {
+          "target": "dir",
+          "arch": ["x64"]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "异界茶话会",
+      "artifactName": "Yijie-TeaParty-Setup-${version}.${ext}"
+    },
+    "asar": true
+  },
+  "dependencies": {
+    "highlight.js": "^11.10.0",
+    "lucide-react": "^0.468.0",
+    "marked": "^15.0.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.0.0",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "electron": "^35.0.0",
+    "electron-builder": "^25.1.8",
+    "tailwindcss": "^4.0.0",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.0"
+  }
+}

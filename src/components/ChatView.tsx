@@ -1,0 +1,792 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { marked } from 'marked';
+import hljs from 'highlight.js';
+import {
+  Send,
+  StopCircle,
+  UserPlus,
+  Trash2,
+  Camera,
+  Image as ImageIcon,
+  Paperclip,
+  X,
+  Reply,
+  Copy,
+  RefreshCw,
+  Undo2,
+  FolderOpen,
+  Globe,
+  Play,
+  ShieldAlert,
+  ChevronDown,
+  ChevronUp,
+  Terminal,
+  FileCode2,
+  Star,
+} from 'lucide-react';
+import {
+  AgentProfile,
+  argbToHex,
+  ChatGroup,
+  ChatMessage,
+  LayoutDensity,
+  PendingApproval,
+  THINKING_OPTIONS,
+} from '../types';
+import { AppLanguage, tr } from '../i18n';
+import { LocalAvatar } from './Modals';
+
+marked.setOptions({
+  breaks: true,
+  gfm: true,
+});
+
+function isImageFile(fp: string) {
+  return /\.(png|jpe?g|webp|gif|bmp)$/i.test(fp || '');
+}
+
+function baseName(fp: string) {
+  return String(fp || '').split(/[\\/]/).pop() || fp;
+}
+
+function extractFilesFromMessage(msg: ChatMessage): string[] {
+  const set = new Set<string>();
+  for (const a of msg.attachmentPaths || []) {
+    if (!isImageFile(a)) set.add(a);
+  }
+  const content = msg.content || '';
+  const fileUriRe = /file:\/\/\/[^\s)\]>"]+/g;
+  for (const m of content.matchAll(fileUriRe)) {
+    let s = m[0].slice(8);
+    try {
+      s = decodeURIComponent(s);
+    } catch (_) {}
+    s = s.replace(/\//g, '\\').replace(/#L\d+(-L\d+)?$/, '');
+    if (/^[A-Za-z]:\\/.test(s)) set.add(s);
+  }
+  const winRe = /[A-Za-z]:\\[^\s)\]`"<>|*?]+/g;
+  for (const m of content.matchAll(winRe)) {
+    const s = m[0].replace(/[.,;:，。；：]+$/, '');
+    if (s.length > 3) set.add(s);
+  }
+  for (const t of msg.toolRecords || []) {
+    const raw = `${t.summary || ''} ${t.argumentsText || ''}`;
+    for (const m of raw.matchAll(winRe)) {
+      const s = m[0].replace(/[.,;:，。；："\}\]]+$/, '');
+      if (s.length > 3 && /\.[a-zA-Z0-9]{1,6}$/.test(s)) set.add(s);
+    }
+  }
+  return Array.from(set);
+}
+
+function LocalImageThumb({
+  filePath,
+  className,
+  onClick,
+}: {
+  filePath: string;
+  className?: string;
+  onClick?: () => void;
+}) {
+  const [src, setSrc] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    window.teaparty.readLocalImageDataUrl(filePath).then((u) => {
+      if (alive) setSrc(u);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [filePath]);
+
+  if (!src) return null;
+  return (
+    <img
+      src={src}
+      alt={baseName(filePath)}
+      onClick={onClick}
+      className={`${className || ''} cursor-pointer`}
+    />
+  );
+}
+
+function MarkdownBlock({
+  content,
+  onOpenLink,
+}: {
+  content: string;
+  onOpenLink: (href: string) => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const html = useMemo(() => {
+    try {
+      return marked.parse(content || '') as string;
+    } catch (_) {
+      return content || '';
+    }
+  }, [content]);
+
+  useEffect(() => {
+    if (!ref.current) return;
+    ref.current.querySelectorAll('pre code').forEach((el) => {
+      try {
+        hljs.highlightElement(el as HTMLElement);
+      } catch (_) {}
+    });
+  }, [html]);
+
+  return (
+    <div
+      ref={ref}
+      className="md-body select-text"
+      onClick={(e) => {
+        const a = (e.target as HTMLElement).closest('a');
+        if (a) {
+          e.preventDefault();
+          const href = a.getAttribute('href');
+          if (href) onOpenLink(href);
+        }
+      }}
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
+  );
+}
+
+export function ChatView({
+  group,
+  members,
+  agentsMap,
+  messages,
+  language,
+  layoutDensity,
+  isOrchestrating,
+  pendingApprovals,
+  onSend,
+  onStopAll,
+  onInviteClick,
+  onClearMessages,
+  onEditAgent,
+  onResolveApproval,
+  onRecall,
+  onDeleteMsg,
+  onRegenerate,
+  onPreviewFile,
+}: {
+  group: ChatGroup;
+  members: AgentProfile[];
+  agentsMap: Record<string, AgentProfile>;
+  messages: ChatMessage[];
+  language: AppLanguage;
+  layoutDensity: LayoutDensity;
+  isOrchestrating: boolean;
+  pendingApprovals: PendingApproval[];
+  onSend: (text: string, attachments: string[], replyTo?: ChatMessage | null) => void;
+  onStopAll: () => void;
+  onInviteClick: () => void;
+  onClearMessages: () => void;
+  onEditAgent: (a: AgentProfile) => void;
+  onResolveApproval: (id: string, approved: boolean) => void;
+  onRecall: (msg: ChatMessage) => string;
+  onDeleteMsg: (msgId: string) => void;
+  onRegenerate: (msgId: string) => void;
+  onPreviewFile: (filePath: string) => void;
+}) {
+  const [input, setInput] = useState('');
+  const [pendingAttachments, setPendingAttachments] = useState<string[]>([]);
+  const [replyTarget, setReplyTarget] = useState<ChatMessage | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; msg: ChatMessage } | null>(null);
+  const [fileCtxMenu, setFileCtxMenu] = useState<{ x: number; y: number; filePath: string } | null>(null);
+  const [lightboxImg, setLightboxImg] = useState<string | null>(null);
+  const [expandedThoughts, setExpandedThoughts] = useState<Record<string, boolean>>({});
+  const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    }
+  }, [messages.length, messages[messages.length - 1]?.content?.length]);
+
+  useEffect(() => {
+    const close = () => {
+      setCtxMenu(null);
+      setFileCtxMenu(null);
+    };
+    window.addEventListener('click', close);
+    return () => window.removeEventListener('click', close);
+  }, []);
+
+  const insertMention = (name: string) => {
+    setInput((prev) => `${prev}${prev && !prev.endsWith(' ') ? ' ' : ''}@${name} `);
+    inputRef.current?.focus();
+  };
+
+  const handleSubmit = () => {
+    if (!input.trim() && pendingAttachments.length === 0) return;
+    onSend(input, pendingAttachments, replyTarget);
+    setInput('');
+    setPendingAttachments([]);
+    setReplyTarget(null);
+  };
+
+  const handlePaste = async (e: React.ClipboardEvent) => {
+    const imgs = await window.teaparty.grabClipboardImage();
+    if (imgs.length) {
+      e.preventDefault();
+      setPendingAttachments((prev) => Array.from(new Set([...prev, ...imgs])));
+    }
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    const paths: string[] = [];
+    for (const f of Array.from(e.dataTransfer.files || [])) {
+      const p = (f as any).path;
+      if (p) paths.push(p);
+    }
+    if (paths.length) {
+      setPendingAttachments((prev) => Array.from(new Set([...prev, ...paths])));
+    }
+  };
+
+  return (
+    <div
+      className="flex-1 flex flex-col min-w-0 h-full gap-2.5"
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={handleDrop}
+    >
+      {/* 顶部群成员胶囊条 */}
+      <div className="liquid-glass rounded-2xl px-3.5 py-2 flex items-center gap-2">
+        <div className="flex-1 flex items-center gap-2 overflow-x-auto no-scrollbar">
+          {members.map((m) => {
+            const c = argbToHex(m.accentColorValue);
+            const isLeader = group.leaderAgentId === m.id;
+            return (
+              <button
+                key={m.id}
+                onClick={() => insertMention(m.name)}
+                onDoubleClick={() => onEditAgent(m)}
+                title={`单击 @${m.name} · 双击编辑档案`}
+                style={{
+                  borderColor: `${c}${m.isBusy ? 'bb' : '44'}`,
+                  background: `${c}${m.isBusy ? '26' : '12'}`,
+                }}
+                className="flex items-center gap-2 px-2.5 py-1 rounded-full border shrink-0 cursor-pointer hover:brightness-125 transition"
+              >
+                <LocalAvatar agent={m} size={22} />
+                <span className="text-xs font-semibold text-white">{m.name}</span>
+                {isLeader && <Star size={12} className="text-amber-400 fill-amber-400" />}
+                <span
+                  style={{ background: m.isBusy ? c : '#10f5a0' }}
+                  className={`w-1.5 h-1.5 rounded-full ${m.isBusy ? 'animate-ping' : ''}`}
+                />
+              </button>
+            );
+          })}
+        </div>
+        <button
+          onClick={onInviteClick}
+          className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-cyan-400/35 text-cyan-300 text-xs hover:bg-cyan-400/15 cursor-pointer shrink-0"
+        >
+          <UserPlus size={14} /> 邀请 AI
+        </button>
+        <button
+          onClick={onClearMessages}
+          title="清空本群记录"
+          className="p-1.5 rounded-xl text-slate-400 hover:text-rose-300 hover:bg-white/5 cursor-pointer"
+        >
+          <Trash2 size={15} />
+        </button>
+      </div>
+
+      {/* 待审批技能横幅 */}
+      {pendingApprovals.length > 0 && (
+        <div className="liquid-glass rounded-2xl px-4 py-2.5 border-amber-400/60 flex items-center gap-3">
+          <ShieldAlert size={20} className="text-amber-400 shrink-0" />
+          <div className="flex-1 min-w-0">
+            <div className="text-xs font-bold text-amber-200 truncate">
+              {pendingApprovals[0].agentName} 请求执行技能：{pendingApprovals[0].summary}
+            </div>
+            {pendingApprovals[0].argumentsText && (
+              <div className="text-[11px] text-slate-400 truncate font-mono">
+                {pendingApprovals[0].argumentsText}
+              </div>
+            )}
+          </div>
+          <button
+            onClick={() => onResolveApproval(pendingApprovals[0].id, false)}
+            className="px-3 py-1.5 rounded-lg text-xs text-rose-300 hover:bg-rose-500/15 cursor-pointer"
+          >
+            拒绝
+          </button>
+          <button
+            onClick={() => onResolveApproval(pendingApprovals[0].id, true)}
+            className="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-emerald-400 text-slate-950 cursor-pointer"
+          >
+            批准执行
+          </button>
+        </div>
+      )}
+
+      {/* 消息主画布 */}
+      <div ref={scrollRef} className="flex-1 overflow-y-auto px-2 py-1 space-y-3.5">
+        {messages.map((msg) => {
+          if (msg.senderType === 'system') {
+            return (
+              <div key={msg.id} className="flex justify-center">
+                <div className="liquid-glass-subtle rounded-2xl px-4 py-2.5 max-w-2xl text-xs border-cyan-400/20">
+                  <MarkdownBlock
+                    content={msg.content}
+                    onOpenLink={(href) => window.teaparty.openPath(href)}
+                  />
+                </div>
+              </div>
+            );
+          }
+
+          const isUser = msg.senderType === 'user';
+          const agent = !isUser ? agentsMap[msg.senderId] : undefined;
+          const accent = isUser ? '#00f0ff' : agent ? argbToHex(agent.accentColorValue) : '#a855f7';
+          const detectedFiles = extractFilesFromMessage(msg);
+          const imgAttachments = (msg.attachmentPaths || []).filter(isImageFile);
+          const thoughtOpen = expandedThoughts[msg.id] ?? Boolean(msg.isStreaming);
+          const thinkingLabel = THINKING_OPTIONS.find((o) => o.value === msg.thinkingUsed)?.label;
+
+          return (
+            <div
+              key={msg.id}
+              className={`flex items-start gap-2.5 ${isUser ? 'justify-end' : 'justify-start'}`}
+            >
+              {!isUser && agent && <LocalAvatar agent={agent} size={36} />}
+              <div className={`max-w-[80%] flex flex-col ${isUser ? 'items-end' : 'items-start'}`}>
+                <div className="flex items-center gap-2 mb-1 px-1">
+                  <span style={{ color: accent }} className="text-xs font-bold">
+                    {msg.senderName}
+                  </span>
+                  {!isUser && msg.modelUsed && (
+                    <span
+                      style={{ color: accent, borderColor: `${accent}44`, background: `${accent}18` }}
+                      className="text-[10px] px-1.5 py-0.5 rounded-md border"
+                    >
+                      {msg.modelUsed}
+                    </span>
+                  )}
+                  {!isUser && thinkingLabel && (
+                    <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-violet-500/15 border border-violet-400/35 text-violet-300">
+                      思考:{thinkingLabel}
+                    </span>
+                  )}
+                  {msg.isStreaming && (
+                    <span className="w-2 h-2 rounded-full bg-cyan-400 animate-ping" />
+                  )}
+                </div>
+
+                <div
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    // 如果右键点在文件链接 <a> 上，则弹出专属文件菜单；否则只弹出普通消息菜单
+                    const anchor = (e.target as HTMLElement).closest('a');
+                    const href = anchor?.getAttribute('href') || '';
+                    if (href && (href.startsWith('file:///') || /^[A-Za-z]:\\/.test(href))) {
+                      let clean = href;
+                      if (clean.startsWith('file:///')) {
+                        try {
+                          clean = decodeURIComponent(clean.slice(8)).replace(/\//g, '\\');
+                        } catch (_) {
+                          clean = clean.slice(8).replace(/\//g, '\\');
+                        }
+                      }
+                      setCtxMenu(null);
+                      setFileCtxMenu({ x: e.clientX, y: e.clientY, filePath: clean });
+                      return;
+                    }
+                    setFileCtxMenu(null);
+                    setCtxMenu({ x: e.clientX, y: e.clientY, msg });
+                  }}
+                  style={{
+                    borderColor: msg.isError ? '#ff4d6d88' : `${accent}${msg.isStreaming ? '88' : '38'}`,
+                    background: isUser
+                      ? 'linear-gradient(145deg, rgba(14, 48, 88, 0.72), rgba(8, 26, 54, 0.82))'
+                      : undefined,
+                  }}
+                  className={`liquid-glass rounded-2xl ${layoutDensity === 'compact' ? 'px-3 py-2 space-y-1.5' : layoutDensity === 'spacious' ? 'px-5 py-4 space-y-3' : 'px-4 py-3 space-y-2.5'}`}
+                >
+                  {/* 引用摘录 */}
+                  {msg.replyToSender && msg.replyToSnippet && (
+                    <div
+                      style={{ borderLeftColor: accent }}
+                      className="pl-2.5 py-1 rounded-r-lg bg-black/30 border-l-2 text-[11px] text-slate-300"
+                    >
+                      回复 {msg.replyToSender}：{msg.replyToSnippet}
+                    </div>
+                  )}
+
+                  {/* 可折叠思考链 */}
+                  {msg.thoughtProcess && msg.thoughtProcess.trim() && (
+                    <div className="rounded-xl bg-black/35 border border-white/10 overflow-hidden">
+                      <button
+                        onClick={() =>
+                          setExpandedThoughts((prev) => ({ ...prev, [msg.id]: !thoughtOpen }))
+                        }
+                        className="w-full flex items-center justify-between px-3 py-1.5 text-[11px] text-cyan-300 cursor-pointer hover:bg-white/5"
+                      >
+                        <span>{msg.isStreaming ? '深度推演中...' : '思考过程（点击展开/收起）'}</span>
+                        {thoughtOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                      </button>
+                      {thoughtOpen && (
+                        <div className="px-3 pb-2.5 text-[11.5px] text-slate-400 whitespace-pre-wrap leading-relaxed select-text">
+                          {msg.thoughtProcess.trim()}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* 技能执行卡片 */}
+                  {msg.toolRecords && msg.toolRecords.length > 0 && (
+                    <div className="space-y-1.5">
+                      {msg.toolRecords.map((t) => {
+                        const open = Boolean(expandedTools[t.id]);
+                        const color =
+                          t.status === 'success'
+                            ? 'text-emerald-300 border-emerald-400/35'
+                            : t.status === 'running'
+                              ? 'text-cyan-300 border-cyan-400/45'
+                              : t.status === 'pendingApproval'
+                                ? 'text-amber-300 border-amber-400/45'
+                                : 'text-rose-300 border-rose-400/40';
+                        return (
+                          <div key={t.id} className={`rounded-xl bg-black/40 border ${color} overflow-hidden`}>
+                            <button
+                              onClick={() =>
+                                setExpandedTools((prev) => ({ ...prev, [t.id]: !open }))
+                              }
+                              className="w-full flex items-center gap-2 px-2.5 py-1.5 text-[11.5px] cursor-pointer hover:bg-white/5"
+                            >
+                              <Terminal size={13} />
+                              <span className="flex-1 text-left truncate font-medium">{t.summary}</span>
+                              {open ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                            </button>
+                            {open && (t.argumentsText || t.outputText) && (
+                              <div className="px-3 pb-2 text-[11px] font-mono text-slate-300 whitespace-pre-wrap max-h-52 overflow-y-auto border-t border-white/10 pt-1.5 select-text">
+                                {t.argumentsText && <div className="text-slate-400 mb-1">参数: {t.argumentsText}</div>}
+                                {t.outputText}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* 正文 Markdown */}
+                  {msg.content ? (
+                    <MarkdownBlock
+                      content={msg.content}
+                      onOpenLink={(href) => {
+                        if (/\.html?$/i.test(href)) {
+                          const clean = href.startsWith('file:///')
+                            ? decodeURIComponent(href.slice(8)).replace(/\//g, '\\')
+                            : href;
+                          onPreviewFile(clean);
+                        } else {
+                          window.teaparty.openPath(href);
+                        }
+                      }}
+                    />
+                  ) : msg.isStreaming ? (
+                    <div className="text-xs text-slate-400">正在编织星穹回复...</div>
+                  ) : null}
+
+                  {/* 图片附件缩略图 */}
+                  {imgAttachments.length > 0 && (
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      {imgAttachments.map((fp) => (
+                        <LocalImageThumb
+                          key={fp}
+                          filePath={fp}
+                          className="w-48 h-32 object-cover rounded-xl border border-white/20 hover:scale-[1.02] transition"
+                          onClick={() => setLightboxImg(fp)}
+                        />
+                      ))}
+                    </div>
+                  )}
+
+                  {/* 检测到的本地文件快捷操作条（支持内置预览 / 浏览器打开 / 打开目录） */}
+                  {detectedFiles.length > 0 && (
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      {detectedFiles.slice(0, 4).map((fp) => {
+                        const isHtml = /\.html?$/i.test(fp);
+                        return (
+                          <div
+                            key={fp}
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              setCtxMenu(null);
+                              setFileCtxMenu({ x: e.clientX, y: e.clientY, filePath: fp });
+                            }}
+                            className="flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-black/40 border border-cyan-400/30 text-xs"
+                          >
+                            <FileCode2 size={14} className="text-cyan-300 shrink-0" />
+                            <span className="max-w-[160px] truncate font-medium">{baseName(fp)}</span>
+                            {isHtml && (
+                              <button
+                                onClick={() => onPreviewFile(fp)}
+                                className="flex items-center gap-1 px-2 py-0.5 rounded-md bg-violet-500/25 text-violet-200 hover:bg-violet-500/40 text-[11px] cursor-pointer"
+                              >
+                                <Play size={11} /> {tr(language, 'ctxPreviewHtml')}
+                              </button>
+                            )}
+                            <button
+                              onClick={() => window.teaparty.openPath(fp)}
+                              className="flex items-center gap-1 px-2 py-0.5 rounded-md bg-cyan-400/20 text-cyan-200 hover:bg-cyan-400/35 text-[11px] cursor-pointer"
+                            >
+                              <Globe size={11} /> 打开
+                            </button>
+                            <button
+                              onClick={() => window.teaparty.revealInFolder(fp)}
+                              className="flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-400/20 text-emerald-200 hover:bg-emerald-400/35 text-[11px] cursor-pointer"
+                            >
+                              <FolderOpen size={11} /> 目录
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* 底部悬浮液态玻璃输入舱 */}
+      <div className="liquid-glass rounded-2xl px-3.5 py-2.5 space-y-2">
+        {replyTarget && (
+          <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-cyan-400/12 border-l-2 border-cyan-400 text-xs text-slate-300">
+            <Reply size={14} className="text-cyan-300 shrink-0" />
+            <span className="flex-1 truncate">
+              回复 {replyTarget.senderName}：{replyTarget.content.replace(/\n/g, ' ')}
+            </span>
+            <button onClick={() => setReplyTarget(null)} className="text-slate-400 hover:text-white cursor-pointer">
+              <X size={14} />
+            </button>
+          </div>
+        )}
+
+        {pendingAttachments.length > 0 && (
+          <div className="flex items-center gap-2 overflow-x-auto pb-1">
+            {pendingAttachments.map((fp, i) => (
+              <div key={fp} className="relative shrink-0">
+                {isImageFile(fp) ? (
+                  <LocalImageThumb
+                    filePath={fp}
+                    className="w-14 h-14 object-cover rounded-xl border border-cyan-400/50"
+                  />
+                ) : (
+                  <div className="h-14 px-3 rounded-xl bg-black/40 border border-cyan-400/40 flex items-center gap-1.5 text-xs">
+                    <Paperclip size={14} className="text-cyan-300" />
+                    <span className="max-w-[120px] truncate">{baseName(fp)}</span>
+                  </div>
+                )}
+                <button
+                  onClick={() => setPendingAttachments((prev) => prev.filter((_, idx) => idx !== i))}
+                  className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-rose-500 text-white flex items-center justify-center cursor-pointer"
+                >
+                  <X size={10} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 overflow-x-auto">
+            <button
+              onClick={() => insertMention('全体')}
+              className="px-2.5 py-0.5 rounded-full text-[11px] bg-cyan-400/15 border border-cyan-400/35 text-cyan-300 cursor-pointer hover:bg-cyan-400/25"
+            >
+              @全体
+            </button>
+            {members.map((m) => {
+              const c = argbToHex(m.accentColorValue);
+              return (
+                <button
+                  key={m.id}
+                  onClick={() => insertMention(m.name)}
+                  style={{ color: c, borderColor: `${c}44`, background: `${c}15` }}
+                  className="px-2.5 py-0.5 rounded-full text-[11px] border cursor-pointer hover:brightness-125"
+                >
+                  @{m.name}
+                </button>
+              );
+            })}
+          </div>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              onClick={async () => {
+                const imgs = await window.teaparty.grabClipboardImage();
+                if (imgs.length) setPendingAttachments((prev) => Array.from(new Set([...prev, ...imgs])));
+              }}
+              title="粘贴剪贴板截图（也可直接 Ctrl+V）"
+              className="p-1.5 rounded-lg text-cyan-300 hover:bg-white/10 cursor-pointer"
+            >
+              <Camera size={16} />
+            </button>
+            <button
+              onClick={async () => {
+                const imgs = await window.teaparty.pickImages();
+                if (imgs.length) setPendingAttachments((prev) => Array.from(new Set([...prev, ...imgs])));
+              }}
+              title="发送照片 / 图片"
+              className="p-1.5 rounded-lg text-emerald-300 hover:bg-white/10 cursor-pointer"
+            >
+              <ImageIcon size={16} />
+            </button>
+            <button
+              onClick={async () => {
+                const files = await window.teaparty.pickFiles();
+                if (files.length) setPendingAttachments((prev) => Array.from(new Set([...prev, ...files])));
+              }}
+              title="发送本地文件（也可直接拖拽进窗口）"
+              className="p-1.5 rounded-lg text-violet-300 hover:bg-white/10 cursor-pointer"
+            >
+              <Paperclip size={16} />
+            </button>
+          </div>
+        </div>
+
+        <div className="flex items-end gap-2">
+          <textarea
+            ref={inputRef}
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onPaste={handlePaste}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                handleSubmit();
+              }
+            }}
+            rows={2}
+            placeholder="向《异界茶话会》发出指令或聊聊想法…（支持拖拽文件、Ctrl+V 贴截图，Enter 发送）"
+            className="flex-1 bg-transparent resize-none outline-none text-sm text-white placeholder:text-slate-500 leading-relaxed"
+          />
+          {isOrchestrating ? (
+            <button
+              onClick={onStopAll}
+              className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-rose-500 text-white text-xs font-bold cursor-pointer hover:bg-rose-400"
+            >
+              <StopCircle size={15} /> 暂停
+            </button>
+          ) : (
+            <button
+              onClick={handleSubmit}
+              className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-gradient-to-r from-cyan-400 to-violet-500 text-slate-950 text-xs font-bold cursor-pointer hover:opacity-90 shadow-lg shadow-cyan-500/25"
+            >
+              <Send size={14} /> 发送
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* 普通消息右键菜单（不混入文件操作，干净纯粹） */}
+      {ctxMenu && (
+        <div
+          style={{ left: Math.min(ctxMenu.x, window.innerWidth - 210), top: Math.min(ctxMenu.y, window.innerHeight - 230) }}
+          className="fixed z-50 liquid-glass rounded-xl p-1.5 w-44 space-y-0.5 text-xs"
+        >
+          <button
+            onClick={() => {
+              setReplyTarget(ctxMenu.msg);
+              if (ctxMenu.msg.senderType === 'agent') insertMention(ctxMenu.msg.senderName);
+            }}
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-white/10 cursor-pointer"
+          >
+            <Reply size={14} className="text-cyan-300" /> {tr(language, 'ctxReply')}
+          </button>
+          <button
+            onClick={() => navigator.clipboard.writeText(ctxMenu.msg.content)}
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-white/10 cursor-pointer"
+          >
+            <Copy size={14} className="text-slate-300" /> {tr(language, 'ctxCopy')}
+          </button>
+          {ctxMenu.msg.senderType === 'agent' && (
+            <button
+              onClick={() => onRegenerate(ctxMenu.msg.id)}
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-white/10 text-emerald-300 cursor-pointer"
+            >
+              <RefreshCw size={14} /> {tr(language, 'ctxRegen')}
+            </button>
+          )}
+          <div className="my-1 border-t border-white/10" />
+          <button
+            onClick={() => {
+              const recalled = onRecall(ctxMenu.msg);
+              if (ctxMenu.msg.senderType === 'user' && !input) setInput(recalled);
+            }}
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-white/10 text-amber-300 cursor-pointer"
+          >
+            <Undo2 size={14} /> {tr(language, 'ctxRecall')}
+          </button>
+          <button
+            onClick={() => onDeleteMsg(ctxMenu.msg.id)}
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-white/10 text-rose-400 cursor-pointer"
+          >
+            <Trash2 size={14} /> {tr(language, 'ctxDelete')}
+          </button>
+        </div>
+      )}
+
+      {/* 专属文件右键菜单（仅在右键点击文件或文件链接时弹出） */}
+      {fileCtxMenu && (
+        <div
+          style={{ left: Math.min(fileCtxMenu.x, window.innerWidth - 220), top: Math.min(fileCtxMenu.y, window.innerHeight - 190) }}
+          className="fixed z-50 liquid-glass rounded-xl p-1.5 w-52 space-y-0.5 text-xs"
+        >
+          <div className="px-2.5 py-1 text-[10.5px] text-slate-400 truncate border-b border-white/10 mb-1">
+            {baseName(fileCtxMenu.filePath)}
+          </div>
+          {/\.html?$/i.test(fileCtxMenu.filePath) && (
+            <button
+              onClick={() => onPreviewFile(fileCtxMenu.filePath)}
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-white/10 text-violet-300 cursor-pointer"
+            >
+              <Play size={14} /> {tr(language, 'ctxPreviewHtml')}
+            </button>
+          )}
+          <button
+            onClick={() => window.teaparty.openPath(fileCtxMenu.filePath)}
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-white/10 text-cyan-300 cursor-pointer"
+          >
+            <Globe size={14} /> {tr(language, 'ctxOpenBrowser')}
+          </button>
+          <button
+            onClick={() => window.teaparty.revealInFolder(fileCtxMenu.filePath)}
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-white/10 text-emerald-300 cursor-pointer"
+          >
+            <FolderOpen size={14} /> {tr(language, 'ctxOpenFolder')}
+          </button>
+          <button
+            onClick={() => navigator.clipboard.writeText(fileCtxMenu.filePath)}
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-white/10 text-slate-300 cursor-pointer"
+          >
+            <Copy size={14} /> {tr(language, 'ctxCopyPath')}
+          </button>
+        </div>
+      )}
+
+      {/* 图片灯箱预览 */}
+      {lightboxImg && (
+        <div
+          onClick={() => setLightboxImg(null)}
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-8 cursor-zoom-out"
+        >
+          <LocalImageThumb filePath={lightboxImg} className="max-w-full max-h-full rounded-2xl shadow-2xl" />
+        </div>
+      )}
+    </div>
+  );
+}

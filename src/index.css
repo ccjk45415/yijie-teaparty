@@ -1,0 +1,177 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, -apple-system, sans-serif;
+}
+
+html, body, #root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background: transparent;
+}
+
+.drag-region {
+  -webkit-app-region: drag;
+}
+.no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* 液态玻璃质感面板：真实毛玻璃 + 折射高光描边 */
+.liquid-glass {
+  background: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.085) 0%,
+    rgba(11, 18, 38, 0.64) 26%,
+    rgba(7, 12, 26, 0.78) 100%
+  );
+  backdrop-filter: blur(22px) saturate(165%);
+  -webkit-backdrop-filter: blur(22px) saturate(165%);
+  border: 1px solid rgba(0, 240, 255, 0.18);
+  box-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.16),
+    inset 1px 0 0 0 rgba(255, 255, 255, 0.06),
+    0 12px 32px rgba(0, 0, 0, 0.42);
+}
+
+.liquid-glass-subtle {
+  background: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.06) 0%,
+    rgba(10, 16, 34, 0.56) 100%
+  );
+  backdrop-filter: blur(16px) saturate(145%);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.10);
+}
+
+/* 4 套液态背景主题预设 */
+.bg-theme-aurora {
+  background:
+    radial-gradient(circle at 16% 18%, rgba(0, 240, 255, 0.18), transparent 38%),
+    radial-gradient(circle at 84% 22%, rgba(168, 85, 247, 0.20), transparent 40%),
+    radial-gradient(circle at 52% 88%, rgba(16, 245, 160, 0.13), transparent 42%),
+    linear-gradient(135deg, rgba(5, 8, 20, 0.86) 0%, rgba(10, 15, 36, 0.88) 52%, rgba(9, 6, 26, 0.86) 100%);
+}
+.bg-theme-cyber {
+  background:
+    radial-gradient(circle at 20% 20%, rgba(236, 72, 153, 0.20), transparent 40%),
+    radial-gradient(circle at 80% 78%, rgba(0, 240, 255, 0.20), transparent 42%),
+    linear-gradient(135deg, rgba(12, 4, 24, 0.90) 0%, rgba(16, 8, 36, 0.90) 100%);
+}
+.bg-theme-sakura {
+  background:
+    radial-gradient(circle at 18% 22%, rgba(244, 114, 182, 0.22), transparent 42%),
+    radial-gradient(circle at 82% 24%, rgba(129, 140, 248, 0.20), transparent 42%),
+    radial-gradient(circle at 50% 88%, rgba(251, 191, 36, 0.12), transparent 40%),
+    linear-gradient(135deg, rgba(18, 10, 28, 0.86) 0%, rgba(24, 14, 38, 0.88) 100%);
+}
+.bg-theme-obsidian {
+  background:
+    radial-gradient(circle at 50% 0%, rgba(56, 189, 248, 0.08), transparent 45%),
+    linear-gradient(180deg, rgba(7, 9, 15, 0.92) 0%, rgba(11, 14, 22, 0.94) 100%);
+}
+
+.tech-grid {
+  background-image:
+    linear-gradient(to right, rgba(0, 240, 255, 0.045) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(0, 240, 255, 0.045) 1px, transparent 1px);
+  background-size: 42px 42px;
+}
+
+/* 自定义霓虹滚动条 */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(0, 240, 255, 0.22);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 240, 255, 0.45);
+}
+
+/* Markdown 富文本与代码高亮 */
+.md-body {
+  font-size: 13.8px;
+  line-height: 1.65;
+  color: #f1f5ff;
+  word-break: break-word;
+}
+.md-body p {
+  margin: 0.35em 0;
+}
+.md-body p:first-child {
+  margin-top: 0;
+}
+.md-body p:last-child {
+  margin-bottom: 0;
+}
+.md-body ul, .md-body ol {
+  margin: 0.4em 0;
+  padding-left: 1.35em;
+}
+.md-body li {
+  margin: 0.2em 0;
+}
+.md-body a {
+  color: #22d3ee;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.md-body a:hover {
+  color: #67e8f9;
+}
+.md-body code {
+  font-family: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+  font-size: 12.5px;
+  background: rgba(0, 0, 0, 0.45);
+  color: #67e8f9;
+  padding: 2px 6px;
+  border-radius: 6px;
+  border: 1px solid rgba(0, 240, 255, 0.16);
+}
+.md-body pre {
+  margin: 0.65em 0;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(4, 8, 20, 0.78);
+  border: 1px solid rgba(0, 240, 255, 0.22);
+  overflow-x: auto;
+}
+.md-body pre code {
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: #e2e8f0;
+}
+.md-body blockquote {
+  margin: 0.5em 0;
+  padding: 6px 12px;
+  border-left: 3px solid #00f0ff;
+  background: rgba(255, 255, 255, 0.04);
+  border-radius: 0 8px 8px 0;
+  color: #cbd5e1;
+}
+.md-body table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 0.6em 0;
+  font-size: 12.5px;
+}
+.md-body th, .md-body td {
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  padding: 6px 10px;
+}
+.md-body th {
+  background: rgba(0, 240, 255, 0.1);
+}

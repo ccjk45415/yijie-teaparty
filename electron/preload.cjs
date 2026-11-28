@@ -1,0 +1,37 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('teaparty', {
+  // 窗口控制
+  minimize: () => ipcRenderer.invoke('win:minimize'),
+  toggleMaximize: () => ipcRenderer.invoke('win:toggleMaximize'),
+  closeApp: () => ipcRenderer.invoke('win:close'),
+
+  // 存档读写
+  loadState: () => ipcRenderer.invoke('state:load'),
+  saveState: (data) => ipcRenderer.invoke('state:save', data),
+
+  // 文件 / 目录 / 剪贴板 / 系统打开
+  pickDirectory: () => ipcRenderer.invoke('dialog:pickDirectory'),
+  pickImages: () => ipcRenderer.invoke('dialog:pickImages'),
+  pickFiles: () => ipcRenderer.invoke('dialog:pickFiles'),
+  grabClipboardImage: () => ipcRenderer.invoke('clipboard:grabImage'),
+  openPath: (target) => ipcRenderer.invoke('shell:openPath', target),
+  revealInFolder: (target) => ipcRenderer.invoke('shell:reveal', target),
+  readLocalImageDataUrl: (filePath) => ipcRenderer.invoke('fs:readImageDataUrl', filePath),
+
+  // OpenCode GO / OpenAI 兼容 API 拉取模型列表 & 检查更新
+  fetchApiModels: (baseUrl, apiKey) => ipcRenderer.invoke('api:fetchModels', { baseUrl, apiKey }),
+  checkUpdate: (repo) => ipcRenderer.invoke('app:checkUpdate', repo),
+  getAppVersion: () => ipcRenderer.invoke('app:getVersion'),
+
+  // 运行单个智能体（流式事件通过 onAgentEvent 推送）
+  runAgentTurn: (payload) => ipcRenderer.invoke('agent:runTurn', payload),
+  cancelAllAgents: () => ipcRenderer.invoke('agent:cancelAll'),
+  resolveToolApproval: (id, approved) => ipcRenderer.invoke('agent:resolveApproval', { id, approved }),
+
+  onAgentEvent: (callback) => {
+    const handler = (_ev, data) => callback(data);
+    ipcRenderer.on('agent:event', handler);
+    return () => ipcRenderer.removeListener('agent:event', handler);
+  },
+});
