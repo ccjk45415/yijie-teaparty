@@ -1,6 +1,6 @@
 import type { AppLanguage } from './i18n';
 
-export const APP_VERSION = '2.2.1';
+export const APP_VERSION = '2.2.2';
 export const GITHUB_REPO = 'ccjk45415/yijie-teaparty';
 
 export type AgentEngineType = 'antigravity' | 'codex' | 'dshOpenCode' | 'customApi' | 'dshCli';
@@ -248,6 +248,7 @@ export interface AppSettings {
   codexPath: string;
   dshPath: string;
   userName: string;
+  maxToolRounds?: number;
   githubRepo?: string;
   lastUpdateCheckAt?: number;
   mcpServers?: McpServerConfig[];
@@ -384,6 +385,7 @@ export function createSeedState(): AppStateData {
       codexPath: 'codex',
       dshPath: 'dsh',
       userName: '馆主',
+      maxToolRounds: 20,
       githubRepo: GITHUB_REPO,
       mcpServers: [],
       skillDirs: ['~/.dsh/skills', '~/.gemini/config/skills', '~/.yijie_teaparty/skills', '~/.claude/skills'],

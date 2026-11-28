@@ -4,7 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const { spawn, execFile } = require('child_process');
 const crypto = require('crypto');
-const { DEFAULT_SKILL_DIRS, scanLocalSkills, listDshProfiles, mcpManager } = require('./mcp_skills.cjs');
+const { DEFAULT_SKILL_DIRS, expandHome, scanLocalSkills, listDshProfiles, mcpManager } = require('./mcp_skills.cjs');
 
 let mainWindow = null;
 const activeChildren = new Set();
@@ -676,40 +676,64 @@ function executeLocalTool(name, args, workspace, settings) {
       if (name === 'web_search') {
         const q = String(args.query || '').trim();
         if (!q) return resolve('错误：搜索关键词为空');
-        const bingUrl = `https://www.bing.com/search?q=${encodeURIComponent(q)}&setlang=zh-CN`;
-        fetch(bingUrl, {
-          headers: {
-            'User-Agent':
-              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-            'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-          },
-        })
-          .then((r) => r.text())
-          .then((html) => {
-            const results = [];
-            const blockRe = /<li class="b_algo"[\s\S]*?<\/li>/gi;
-            for (const m of html.matchAll(blockRe)) {
-              if (results.length >= 8) break;
-              const block = m[0];
-              const linkMatch = block.match(/<h2[^>]*>\s*<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/i);
-              if (!linkMatch) continue;
-              const url = linkMatch[1].replace(/&amp;/g, '&');
-              const title = linkMatch[2].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
-              const descMatch = block.match(/<p[^>]*>([\s\S]*?)<\/p>/i);
-              const desc = descMatch
-                ? descMatch[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()
-                : '';
-              if (title) {
-                results.push(`${results.length + 1}. ${title}\n   链接: ${url}${desc ? `\n   摘要: ${desc}` : ''}`);
-              }
+        const ua =
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+        const parseBing = (html) => {
+          const results = [];
+          const blockRe = /<li class="b_algo"[\s\S]*?<\/li>/gi;
+          for (const m of html.matchAll(blockRe)) {
+            if (results.length >= 8) break;
+            const block = m[0];
+            const linkMatch = block.match(/<h2[^>]*>\s*<a[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/i);
+            if (!linkMatch) continue;
+            const url = linkMatch[1].replace(/&amp;/g, '&');
+            const title = linkMatch[2].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+            const descMatch = block.match(/<p[^>]*>([\s\S]*?)<\/p>/i);
+            const desc = descMatch ? descMatch[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim() : '';
+            if (title) {
+              results.push(`${results.length + 1}. ${title}\n   链接: ${url}${desc ? `\n   摘要: ${desc}` : ''}`);
+            }
+          }
+          return results;
+        };
+        const parseDdg = (html) => {
+          const results = [];
+          const linkRe = /<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
+          const snipRe = /<a[^>]+class="result__snippet"[^>]*>([\s\S]*?)<\/a>/gi;
+          const links = [...html.matchAll(linkRe)];
+          const snips = [...html.matchAll(snipRe)];
+          for (let i = 0; i < Math.min(links.length, 8); i++) {
+            const url = links[i][1].replace(/&amp;/g, '&');
+            const title = links[i][2].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+            const desc = snips[i] ? snips[i][1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim() : '';
+            if (title) {
+              results.push(`${results.length + 1}. ${title}\n   链接: ${url}${desc ? `\n   摘要: ${desc}` : ''}`);
+            }
+          }
+          return results;
+        };
+
+        (async () => {
+          try {
+            const bingUrl = `https://www.bing.com/search?q=${encodeURIComponent(q)}&setlang=zh-CN`;
+            const r1 = await fetch(bingUrl, { headers: { 'User-Agent': ua, 'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8' } });
+            const h1 = await r1.text();
+            let results = parseBing(h1);
+            if (!results.length) {
+              const ddgUrl = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}`;
+              const r2 = await fetch(ddgUrl, { headers: { 'User-Agent': ua, 'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8' } });
+              const h2 = await r2.text();
+              results = parseDdg(h2);
             }
             if (results.length) {
-              resolve(`联网搜索「${q}」结果：\n\n${results.join('\n\n')}`);
+              resolve(`联网搜索「${q}」结果（当前时间 ${new Date().toLocaleString('zh-CN')}）：\n\n${results.join('\n\n')}`);
             } else {
-              resolve(`未从 Bing 解析到「${q}」的结构化结果，可尝试换个关键词或直接 web_fetch 目标网页。`);
+              resolve(`未解析到「${q}」的搜索条目，可换个关键词或直接 web_fetch 目标网页。`);
             }
-          })
-          .catch((e) => resolve(`联网搜索失败：${e.message || e}`));
+          } catch (e) {
+            resolve(`联网搜索失败：${e.message || e}`);
+          }
+        })();
         return;
       }
       if (name === 'web_fetch') {
@@ -766,11 +790,14 @@ function buildIdentityHeader(agent, group, groupMembers, settings) {
     .filter((m) => m.id !== agent.id)
     .map((m) => `${m.name}（${m.roleTitle}）`)
     .join('、');
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+  const nowStr = new Date().toLocaleString('zh-CN', { hour12: false });
   return (
     `【重要身份锚定】你在本群的唯一名字是「${agent.name}」（角色：${agent.roleTitle}）。\n` +
     `无论下方旧人设里写过什么默认代号，现在「${agent.name}」就是你自己！群里任何人提到「${agent.name}」或 @${agent.name} 都是在说你自己，请用第一人称「我」自然回应，绝不要把自己当成别人。\n` +
     `【本群成员】人类：${settings?.userName || '馆主'}；你的 AI 队友：${others || '无'}。\n` +
-    `【群聊名称】${group.name}（模式：${group.collaborationMode}）`
+    `【群聊名称】${group.name}（模式：${group.collaborationMode}）\n` +
+    `【当前本地实时时间】${nowStr}${tz ? ` (${tz})` : ''}`
   );
 }
 
@@ -883,11 +910,54 @@ ipcMain.handle('agent:runTurn', async (_ev, payload) => {
   }
 });
 
+function summarizeAgyTool(toolName, params = {}) {
+  const n = String(toolName || 'tool');
+  const p = params && typeof params === 'object' ? params : {};
+  switch (n) {
+    case 'search_web':
+      return `联网搜索：${p.query || p.Query || ''}`;
+    case 'read_url_content':
+      return `抓取网页：${p.Url || p.url || ''}`;
+    case 'read_file':
+    case 'view_file':
+      return `读取文件：${p.Path || p.AbsolutePath || p.path || ''}`;
+    case 'list_dir':
+      return `浏览目录：${p.DirectoryPath || p.path || ''}`;
+    case 'find_by_name':
+      return `查找文件：${p.Pattern || p.SearchDirectory || ''}`;
+    case 'grep_search':
+      return `搜索代码：${p.Query || p.query || ''}`;
+    case 'run_command':
+      return `执行命令：${p.CommandLine || p.command || ''}`;
+    case 'write_to_file':
+    case 'write_file':
+    case 'replace_file_content':
+    case 'multi_replace_file_content':
+    case 'edit_file':
+      return `编辑文件：${p.TargetFile || p.Path || p.path || ''}`;
+    case 'call_mcp_tool':
+      return `MCP 插件 [${p.ServerName || 'MCP'}]：${p.ToolName || ''}`;
+    case 'browser_subagent':
+    case 'open_browser_url':
+      return `浏览器操作：${p.Url || p.TaskName || p.url || n}`;
+    default:
+      return `Antigravity 技能：${n}`;
+  }
+}
+
 // 1. Antigravity CLI (官方会员免 Key)
-function runAntigravityCli(turnId, agent, group, groupMembers, history, extraDirective, settings) {
+function runAntigravityCli(turnId, agent, group, groupMembers, history, extraDirective, settings, retryCount = 0) {
   return new Promise((resolve) => {
-    emitEvent({ turnId, type: 'status', text: '正在连接 Antigravity 官方会员 (agy)...' });
-    const prompt = composeContextPrompt(agent, group, groupMembers, history, extraDirective, settings);
+    emitEvent({
+      turnId,
+      type: 'status',
+      text: retryCount === 0 ? '正在连接 Antigravity 官方会员 (agy)...' : '只读模式已拦截命令工具，正在切换纯回答模式重试...',
+    });
+    const isReadOnlyMode = group.collaborationMode === 'normalChat' || agent.permissionPolicy === 'readOnly';
+    const agyDirective = isReadOnlyMode
+      ? `${extraDirective || ''}\n【系统执行约束】当前为只读/普通聊天模式，严禁调用 run_command / write_to_file / replace_file_content 等需要终端或写权限的工具（在无头模式下会被系统拒绝导致无回复）；只可调用 read_file / list_dir / search_web / read_url_content 等只读与联网工具，然后直接用简体中文回复。${retryCount > 0 ? '刚才你尝试调用了被禁用的命令工具导致中断，请这次绝对不要再调用任何命令工具，直接用文字回答用户问题！' : ''}`
+      : extraDirective;
+    const prompt = composeContextPrompt(agent, group, groupMembers, history, agyDirective, settings);
     const defaultAgy = path.join(os.homedir(), 'AppData', 'Local', 'agy', 'bin', 'agy.exe');
     const agyExe =
       settings?.agyPath && fs.existsSync(settings.agyPath)
@@ -906,27 +976,32 @@ function runAntigravityCli(turnId, agent, group, groupMembers, history, extraDir
           .map((fp) => path.dirname(fp))
       ),
     ];
+    const skillAccessDirs =
+      agent.skills?.localSkills !== false
+        ? (settings?.skillDirs || DEFAULT_SKILL_DIRS).map(expandHome).filter((d) => d && fs.existsSync(d))
+        : [];
 
     const args = [
       '--output-format',
       'stream-json',
-      '--disable-slash-commands',
       '--model',
       modelId,
       '--effort',
       eff,
     ];
+    const allowedDirs = new Set();
     if (group.workspacePath && fs.existsSync(group.workspacePath)) {
-      args.push('--add-dir', group.workspacePath);
+      allowedDirs.add(group.workspacePath);
     }
-    for (const d of attachDirs) args.push('--add-dir', d);
+    for (const d of attachDirs) allowedDirs.add(d);
+    for (const d of skillAccessDirs) allowedDirs.add(d);
+    for (const d of allowedDirs) args.push('--add-dir', d);
 
-    if (group.collaborationMode === 'normalChat' || agent.permissionPolicy === 'readOnly') {
+    if (isReadOnlyMode) {
       args.push('--mode', 'plan');
-    } else if (agent.permissionPolicy === 'autoRun') {
-      args.push('--dangerously-skip-permissions');
     } else {
-      args.push('--mode', 'auto');
+      // agy --print 为非交互式无头模式，无法弹窗审批；工作群非只读时放行工具避免被 headless 自动拒绝对话中断
+      args.push('--dangerously-skip-permissions');
     }
     args.push('--print', prompt);
 
@@ -938,6 +1013,7 @@ function runAntigravityCli(turnId, agent, group, groupMembers, history, extraDir
 
     let fullText = '';
     let gotDelta = false;
+    let hadError = false;
     let buf = '';
     let stderr = '';
 
@@ -961,22 +1037,51 @@ function runAntigravityCli(turnId, agent, group, groupMembers, history, extraDir
             }
             const st = su.step_type || '';
             if (st && !['user_input', 'agent_response', 'thinking'].includes(st)) {
+              const info = su.tool_info && typeof su.tool_info === 'object' ? su.tool_info : {};
+              const realToolName = su.tool_name || info.name || st;
+              const params = info.parameters || info.args || {};
+              const outputText =
+                typeof info.output === 'string'
+                  ? info.output
+                  : info.output != null
+                    ? JSON.stringify(info.output, null, 2)
+                    : typeof su.error === 'string'
+                      ? su.error
+                      : '';
+              const isErr = su.state === 'ERROR' || su.state === 'FAILED' || Boolean(su.error || info.error);
+              const cat =
+                realToolName === 'search_web' || realToolName === 'read_url_content'
+                  ? 'browser'
+                  : /file|dir|grep|find/i.test(realToolName)
+                    ? 'fs'
+                    : 'shell';
               const rec = {
                 id: `agy-${su.step_index ?? crypto.randomUUID()}`,
-                toolName: st,
-                category: 'shell',
-                summary: `Antigravity 技能：${st}`,
-                status: su.state === 'DONE' ? 'success' : 'running',
+                toolName: realToolName,
+                category: cat,
+                summary: summarizeAgyTool(realToolName, params),
+                argumentsText: Object.keys(params).length ? JSON.stringify(params, null, 2) : '',
+                outputText: outputText.slice(0, 8000),
+                status: isErr ? 'error' : su.state === 'DONE' ? 'success' : 'running',
               };
-              emitEvent({ turnId, type: su.state === 'DONE' ? 'tool_update' : 'tool_start', record: rec });
+              emitEvent({ turnId, type: su.state === 'DONE' || isErr ? 'tool_update' : 'tool_start', record: rec });
             }
           } else if (obj.event === 'result' && obj.result) {
-            if (!gotDelta && obj.result.response) {
+            if (!fullText.trim() && obj.result.response) {
               gotDelta = true;
               fullText = obj.result.response;
               emitEvent({ turnId, type: 'text', delta: fullText });
             }
+            if (obj.result.status && obj.result.status !== 'SUCCESS' && !fullText.trim()) {
+              hadError = true;
+              emitEvent({
+                turnId,
+                type: 'error',
+                message: `Antigravity 未完成回复 (${obj.result.status})：${obj.result.error || obj.result.message || '可能是当前安全策略阻止了某项工具调用，可在右侧将策略切换为「全自动托管」后重试。'}`,
+              });
+            }
           } else if (obj.event === 'error') {
+            hadError = true;
             emitEvent({ turnId, type: 'error', message: obj.message || t });
           }
         } catch (_) {}
@@ -986,13 +1091,33 @@ function runAntigravityCli(turnId, agent, group, groupMembers, history, extraDir
     child.stderr.on('data', (d) => (stderr += d.toString('utf8')));
     child.on('error', (err) => {
       activeChildren.delete(child);
+      hadError = true;
       emitEvent({ turnId, type: 'error', message: `无法调用 Antigravity CLI：${err.message}` });
       resolve(fullText);
     });
     child.on('close', (code) => {
       activeChildren.delete(child);
-      if (code !== 0 && !gotDelta && stderr.trim()) {
-        emitEvent({ turnId, type: 'error', message: `Antigravity CLI 退出 (${code})：${stderr.trim()}` });
+      if (!fullText.trim() && !hadError) {
+        const cleanErr = stderr
+          .split(/\r?\n/)
+          .filter((l) => l.trim() && !l.includes('has no effect'))
+          .join('\n')
+          .trim();
+        if (retryCount === 0 && /headless mode cannot prompt|auto-denied|no output produced/i.test(cleanErr)) {
+          runAntigravityCli(turnId, agent, group, groupMembers, history, extraDirective, settings, 1).then(resolve);
+          return;
+        }
+        if (code !== 0 && cleanErr) {
+          emitEvent({ turnId, type: 'error', message: `Antigravity CLI 退出 (${code})：${cleanErr}` });
+        } else if (cleanErr) {
+          emitEvent({ turnId, type: 'text', delta: `（Antigravity 返回空正文，诊断信息：${cleanErr.slice(0, 400)}）` });
+        } else {
+          emitEvent({
+            turnId,
+            type: 'text',
+            delta: '（Antigravity 执行完工具后未输出文字回复；如工具涉及终端/写操作，建议右键群组切到【自由茶话】后重试。）',
+          });
+        }
       }
       resolve(fullText);
     });
@@ -1063,6 +1188,17 @@ function runCodexCli(turnId, agent, group, groupMembers, history, extraDirective
             } else if (it.type === 'agent_message' && it.text && obj.type === 'item.completed') {
               fullText += it.text;
               emitEvent({ turnId, type: 'text', delta: it.text });
+            } else if (it.type === 'web_search') {
+              const rec = {
+                id: it.id || crypto.randomUUID(),
+                toolName: 'codex_web_search',
+                category: 'browser',
+                summary: `Codex 联网搜索：${it.query || it.action?.query || ''}`,
+                argumentsText: JSON.stringify(it.action || { query: it.query }, null, 2),
+                outputText: it.result || '',
+                status: obj.type === 'item.completed' ? 'success' : 'running',
+              };
+              emitEvent({ turnId, type: obj.type === 'item.completed' ? 'tool_update' : 'tool_start', record: rec });
             } else if (it.type === 'command_execution') {
               const rec = {
                 id: it.id || crypto.randomUUID(),
@@ -1200,7 +1336,7 @@ async function runOpenAiCompatible(turnId, agent, group, groupMembers, history, 
             adb: false,
             codeSearch: false,
             gitTools: false,
-            systemClipboard: false,
+            systemClipboard: agent.skills?.systemClipboard !== false,
             webFetch: agent.skills?.webFetch !== false,
             localSkills: agent.skills?.localSkills !== false,
             mcpPlugins: agent.skills?.mcpPlugins !== false,
@@ -1209,10 +1345,12 @@ async function runOpenAiCompatible(turnId, agent, group, groupMembers, history, 
     const sessionId = `ses_${group.id}_${agent.id}`;
     let fullText = '';
 
-    const maxRounds = 20;
-    for (let round = 0; round < maxRounds; round++) {
+    const rawMaxRounds = Number(settings?.maxToolRounds);
+    const isUnlimited = Number.isFinite(rawMaxRounds) && rawMaxRounds === 0;
+    const maxRounds = Number.isFinite(rawMaxRounds) && rawMaxRounds > 0 ? Math.floor(rawMaxRounds) : 20;
+    for (let round = 0; isUnlimited || round < maxRounds; round++) {
       if (ac.signal.aborted) break;
-      const isFinalWrapUp = round === maxRounds - 1;
+      const isFinalWrapUp = !isUnlimited && maxRounds > 1 && round === maxRounds - 1;
       emitEvent({
         turnId,
         type: 'status',
@@ -1221,7 +1359,9 @@ async function runOpenAiCompatible(turnId, agent, group, groupMembers, history, 
             ? '正在连接 OpenCode GO / API...'
             : isFinalWrapUp
               ? '正在整理最终执行汇报...'
-              : `正在执行任务并推理 (第 ${round + 1} 步)...`,
+              : isUnlimited
+                ? `正在执行任务并推理 (第 ${round + 1} 步 · 无限)...`
+                : `正在执行任务并推理 (第 ${round + 1}/${maxRounds} 步)...`,
       });
 
       if (isFinalWrapUp) {

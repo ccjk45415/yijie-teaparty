@@ -390,7 +390,7 @@ export default function App() {
       const isAll = effective.includes('@全体') || effective.includes('@all');
       const isNormal = group.collaborationMode === 'normalChat';
       const normalSuffix = isNormal
-        ? '（当前为【普通聊天模式】：像朋友在群里一样轻松自然地聊天即可，不要拆解任务清单，不要调用终端或文件工具。）'
+        ? '（当前为【普通聊天模式】：像朋友在群里一样轻松自然地聊天即可，不要拆解任务清单，不要修改本地文件或运行终端命令；但你拥有实时联网搜索 web_search 与读取当前系统时间的能力，当用户询问新闻、天气、实时资讯或让你上网查询时，请主动调用 web_search 联网搜索！）'
         : '';
 
       if (mentioned.length > 0 && !isAll) {
@@ -563,20 +563,20 @@ export default function App() {
         : 'w-[318px]';
 
   return (
-    <div className="w-full h-full relative overflow-hidden rounded-[22px] border border-cyan-400/20">
+    <div
+      style={{ clipPath: 'inset(0 round 22px)', isolation: 'isolate' }}
+      className="w-full h-full relative overflow-hidden rounded-[22px] border border-cyan-400/20 bg-[#060a16]"
+    >
       {customBgUrl ? (
         <>
           <img src={customBgUrl} alt="bg" className="absolute inset-0 w-full h-full object-cover" />
           <div
-            style={{ background: `rgba(6, 10, 22, ${data.settings.glassOpacity ?? 0.78})` }}
+            style={{ background: `rgba(6, 10, 22, ${data.settings.glassOpacity ?? 0.65})` }}
             className="absolute inset-0"
           />
         </>
       ) : (
-        <div
-          style={{ opacity: data.settings.glassOpacity ?? 0.85 }}
-          className={`absolute inset-0 ${bgThemeClass}`}
-        />
+        <div className={`absolute inset-0 ${bgThemeClass}`} />
       )}
       {data.settings.showTechGrid !== false && (
         <div className="absolute inset-0 tech-grid pointer-events-none" />

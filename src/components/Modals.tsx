@@ -724,6 +724,7 @@ export function SettingsModal({
     bgTheme: 'aurora',
     showTechGrid: true,
     layoutDensity: 'standard',
+    maxToolRounds: 20,
     githubRepo: GITHUB_REPO,
     mcpServers: [],
     skillDirs: ['~/.dsh/skills', '~/.gemini/config/skills', '~/.yijie_teaparty/skills', '~/.claude/skills'],
@@ -906,6 +907,52 @@ export function SettingsModal({
                     className="mt-1.5 w-full px-3.5 py-2.5 rounded-xl bg-black/35 border border-white/15 focus:border-cyan-400 text-sm text-white outline-none"
                   />
                 </label>
+
+                <div className="p-3.5 rounded-xl bg-black/25 border border-white/10 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <div className="text-xs font-semibold text-white">单轮最大工具调用步数</div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        默认 20 次；可改少或改多，填写 <span className="text-cyan-300 font-mono font-bold">0</span> 表示无上限（直到 AI 主动完成或手动点暂停）
+                      </div>
+                    </div>
+                    <input
+                      type="number"
+                      min={0}
+                      max={9999}
+                      value={form.maxToolRounds ?? 20}
+                      onChange={(e) => {
+                        const v = parseInt(e.target.value, 10);
+                        setForm({ ...form, maxToolRounds: Number.isNaN(v) || v < 0 ? 0 : v });
+                      }}
+                      className="w-24 px-3 py-1.5 rounded-lg bg-black/45 border border-white/15 focus:border-cyan-400 text-sm font-mono text-cyan-200 text-center outline-none shrink-0"
+                    />
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {[
+                      { v: 10, label: '10 次' },
+                      { v: 20, label: '20 次（默认）' },
+                      { v: 50, label: '50 次' },
+                      { v: 100, label: '100 次' },
+                      { v: 0, label: '0（无限）' },
+                    ].map((opt) => {
+                      const active = (form.maxToolRounds ?? 20) === opt.v;
+                      return (
+                        <button
+                          key={opt.v}
+                          onClick={() => setForm({ ...form, maxToolRounds: opt.v })}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] border cursor-pointer transition ${
+                            active
+                              ? 'bg-cyan-400/20 border-cyan-400 text-white font-bold'
+                              : 'bg-white/5 border-white/10 text-slate-300 hover:border-white/30'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               </>
             )}
 
@@ -966,10 +1013,10 @@ export function SettingsModal({
                   </div>
                   <input
                     type="range"
-                    min={0.45}
-                    max={0.96}
+                    min={0.15}
+                    max={0.92}
                     step={0.01}
-                    value={form.glassOpacity ?? 0.78}
+                    value={form.glassOpacity ?? 0.65}
                     onChange={(e) => setForm({ ...form, glassOpacity: parseFloat(e.target.value) })}
                     className="w-full accent-cyan-400 cursor-pointer"
                   />

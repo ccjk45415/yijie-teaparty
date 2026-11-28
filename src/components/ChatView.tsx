@@ -50,9 +50,20 @@ function baseName(fp: string) {
 }
 
 function extractFilesFromMessage(msg: ChatMessage): string[] {
-  const set = new Set<string>();
+  const map = new Map<string, string>();
+  const addPath = (raw: string) => {
+    const norm = String(raw || '')
+      .replace(/\\\\/g, '\\')
+      .replace(/\//g, '\\')
+      .replace(/[.,;:，。；："\}\]]+$/, '')
+      .trim();
+    if (norm.length > 3 && /^[A-Za-z]:\\/.test(norm)) {
+      const key = norm.toLowerCase();
+      if (!map.has(key)) map.set(key, norm);
+    }
+  };
   for (const a of msg.attachmentPaths || []) {
-    if (!isImageFile(a)) set.add(a);
+    if (!isImageFile(a)) addPath(a);
   }
   const content = msg.content || '';
   const fileUriRe = /file:\/\/\/[^\s)\]>"]+/g;
@@ -61,22 +72,21 @@ function extractFilesFromMessage(msg: ChatMessage): string[] {
     try {
       s = decodeURIComponent(s);
     } catch (_) {}
-    s = s.replace(/\//g, '\\').replace(/#L\d+(-L\d+)?$/, '');
-    if (/^[A-Za-z]:\\/.test(s)) set.add(s);
+    s = s.replace(/#L\d+(-L\d+)?$/, '');
+    addPath(s);
   }
   const winRe = /[A-Za-z]:\\[^\s)\]`"<>|*?]+/g;
   for (const m of content.matchAll(winRe)) {
-    const s = m[0].replace(/[.,;:，。；：]+$/, '');
-    if (s.length > 3) set.add(s);
+    addPath(m[0]);
   }
   for (const t of msg.toolRecords || []) {
     const raw = `${t.summary || ''} ${t.argumentsText || ''}`;
     for (const m of raw.matchAll(winRe)) {
-      const s = m[0].replace(/[.,;:，。；："\}\]]+$/, '');
-      if (s.length > 3 && /\.[a-zA-Z0-9]{1,6}$/.test(s)) set.add(s);
+      const cleaned = m[0].replace(/\\\\/g, '\\').replace(/[.,;:，。；："\}\]]+$/, '');
+      if (cleaned.length > 3 && /\.[a-zA-Z0-9]{1,6}$/.test(cleaned)) addPath(cleaned);
     }
   }
-  return Array.from(set);
+  return Array.from(map.values());
 }
 
 function LocalImageThumb({
