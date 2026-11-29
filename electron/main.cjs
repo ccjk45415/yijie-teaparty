@@ -29,9 +29,10 @@ function createWindow() {
     minWidth: 1060,
     minHeight: 680,
     frame: false,
-    transparent: true,
-    backgroundColor: '#00000000',
-    hasShadow: false,
+    transparent: false,
+    backgroundColor: '#060a16',
+    hasShadow: true,
+    roundedCorners: true,
     title: '异界茶话会',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -48,6 +49,16 @@ function createWindow() {
     mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
   }
 
+  mainWindow.on('maximize', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('win:maximized', true);
+    }
+  });
+  mainWindow.on('unmaximize', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('win:maximized', false);
+    }
+  });
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
@@ -98,6 +109,7 @@ ipcMain.handle('win:toggleMaximize', () => {
   if (mainWindow.isMaximized()) mainWindow.unmaximize();
   else mainWindow.maximize();
 });
+ipcMain.handle('win:isMaximized', () => Boolean(mainWindow?.isMaximized()));
 ipcMain.handle('win:close', () => {
   cancelAllRunning();
   mcpManager.closeAll();
@@ -786,6 +798,7 @@ function executeLocalTool(name, args, workspace, settings) {
 
 // ==================== 身份与上下文组装 ====================
 function buildIdentityHeader(agent, group, groupMembers, settings) {
+  const userName = settings?.userName || '用户';
   const others = (groupMembers || [])
     .filter((m) => m.id !== agent.id)
     .map((m) => `${m.name}（${m.roleTitle}）`)
@@ -795,9 +808,10 @@ function buildIdentityHeader(agent, group, groupMembers, settings) {
   return (
     `【重要身份锚定】你在本群的唯一名字是「${agent.name}」（角色：${agent.roleTitle}）。\n` +
     `无论下方旧人设里写过什么默认代号，现在「${agent.name}」就是你自己！群里任何人提到「${agent.name}」或 @${agent.name} 都是在说你自己，请用第一人称「我」自然回应，绝不要把自己当成别人。\n` +
-    `【本群成员】人类：${settings?.userName || '馆主'}；你的 AI 队友：${others || '无'}。\n` +
+    `【本群成员】人类用户：${userName}（请直接称呼对方为「${userName}」或「你」）；你的 AI 队友：${others || '无'}。\n` +
     `【群聊名称】${group.name}（模式：${group.collaborationMode}）\n` +
-    `【当前本地实时时间】${nowStr}${tz ? ` (${tz})` : ''}`
+    `【当前本地实时时间】${nowStr}${tz ? ` (${tz})` : ''}\n` +
+    `【命名规范】编写程序、起项目名/游戏名/文件名时，请严格贴合用户需求本身的主题与常规命名，切勿把聊天软件名或角色头衔里的词汇混入项目或代码中。`
   );
 }
 
@@ -824,7 +838,7 @@ function composeContextPrompt(agent, group, groupMembers, history, extraDirectiv
     if (m.senderType === 'system') continue;
     const tag =
       m.senderType === 'user'
-        ? `${settings?.userName || '馆主'}(人类)`
+        ? `${settings?.userName || '用户'}(人类)`
         : m.senderId === agent.id
           ? `${agent.name}(你自己)`
           : m.senderName;
@@ -837,7 +851,7 @@ function composeContextPrompt(agent, group, groupMembers, history, extraDirectiv
   lines.push('--- 记录结束 ---');
   const lastMsg = recent.filter((m) => m.senderType !== 'system').slice(-1)[0];
   if (lastMsg) {
-    const lastWho = lastMsg.senderType === 'user' ? settings?.userName || '馆主' : lastMsg.senderName;
+    const lastWho = lastMsg.senderType === 'user' ? settings?.userName || '用户' : lastMsg.senderName;
     lines.push(`\n【最新一条消息（来自 ${lastWho}）】${lastMsg.content}`);
     lines.push(`请以「${agent.name}」自己的第一人称身份，优先直接针对上面这条最新消息，使用简体中文回复群聊。`);
   } else {
@@ -882,23 +896,39 @@ function normalizeAgyModel(raw, strength) {
   return m || 'gemini-4-neon-medium';
 }
 
+function applyGoldfishContext(history, agentId) {
+  const nonSys = (history || []).filter((m) => m && m.senderType !== 'system');
+  const lastUser = [...nonSys].reverse().find((m) => m.senderType === 'user');
+  const lastDeliverable = [...nonSys]
+    .reverse()
+    .find((m) => m.senderType === 'agent' && m.senderId !== agentId && String(m.content || '').trim().length > 0);
+  const filtered = [];
+  if (lastUser) filtered.push(lastUser);
+  if (lastDeliverable && lastDeliverable.id !== lastUser?.id) filtered.push(lastDeliverable);
+  return filtered.length ? filtered : nonSys.slice(-2);
+}
+
 // ==================== 三大引擎统一执行入口 ====================
 ipcMain.handle('agent:runTurn', async (_ev, payload) => {
-  const { turnId, agent, group, groupMembers, history, extraDirective, settings } = payload;
+  const { turnId, agent, group, groupMembers, history, extraDirective, settings, goldfishReview } = payload;
   const engine = agent.engineType;
+  const effectiveHistory = goldfishReview ? applyGoldfishContext(history, agent.id) : history;
+  const effectiveDirective = goldfishReview
+    ? `${extraDirective || ''}\n【🐠 金鱼独立审稿模式已开启】系统已刻意屏蔽此前全部群聊讨论历史，以杜绝思维惯性与回声室盲区！你现在只看到「用户的原始需求」与「队友提交的最终交付物」。请保持彻底独立、客观、严苛的审稿视角，按 P0/P1/P2 指出逻辑漏洞、边界 Bug、安全隐患或设计缺陷，并给出明确结论（通过 / 建议微调 / 需返工）。`
+    : extraDirective;
 
   try {
     if (engine === 'antigravity') {
-      return await runAntigravityCli(turnId, agent, group, groupMembers, history, extraDirective, settings);
+      return await runAntigravityCli(turnId, agent, group, groupMembers, effectiveHistory, effectiveDirective, settings);
     }
     if (engine === 'codex') {
-      return await runCodexCli(turnId, agent, group, groupMembers, history, extraDirective, settings);
+      return await runCodexCli(turnId, agent, group, groupMembers, effectiveHistory, effectiveDirective, settings);
     }
     if (engine === 'dshOpenCode' || engine === 'customApi') {
-      return await runOpenAiCompatible(turnId, agent, group, groupMembers, history, extraDirective, settings);
+      return await runOpenAiCompatible(turnId, agent, group, groupMembers, effectiveHistory, effectiveDirective, settings);
     }
     if (engine === 'dshCli') {
-      return await runDshCli(turnId, agent, group, groupMembers, history, extraDirective, settings);
+      return await runDshCli(turnId, agent, group, groupMembers, effectiveHistory, effectiveDirective, settings);
     }
     emitEvent({ turnId, type: 'error', message: `未知引擎类型: ${engine}` });
     return '';
@@ -1295,7 +1325,7 @@ async function runOpenAiCompatible(turnId, agent, group, groupMembers, history, 
       if (m.senderId === agent.id) {
         messages.push({ role: 'assistant', content: m.content });
       } else {
-        const who = m.senderType === 'user' ? settings?.userName || '馆主' : m.senderName;
+        const who = m.senderType === 'user' ? settings?.userName || '用户' : m.senderName;
         const atts = Array.isArray(m.attachmentPaths) ? m.attachmentPaths : [];
         const imgs = atts.filter((fp) => isImagePath(fp) && fs.existsSync(fp));
         const others = atts.filter((fp) => !isImagePath(fp));
@@ -1367,7 +1397,7 @@ async function runOpenAiCompatible(turnId, agent, group, groupMembers, history, 
       if (isFinalWrapUp) {
         messages.push({
           role: 'user',
-          content: '请停止调用工具，直接用简体中文向馆主和队友清晰汇报你已完成的工作、生成的文件路径和结论。',
+          content: `请停止调用工具，直接用简体中文向${settings?.userName || '用户'}和队友清晰汇报你已完成的工作、生成的文件路径和结论。`,
         });
       }
 
@@ -1497,7 +1527,7 @@ async function runOpenAiCompatible(turnId, agent, group, groupMembers, history, 
           }
           if (!allowed) {
             rec.status = 'rejected';
-            rec.outputText = '馆主已拒绝本次操作。';
+            rec.outputText = '用户已拒绝本次操作。';
             emitEvent({ turnId, type: 'tool_update', record: { ...rec } });
             output = '用户拒绝了该操作。';
           } else {

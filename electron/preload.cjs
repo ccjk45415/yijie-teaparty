@@ -4,6 +4,12 @@ contextBridge.exposeInMainWorld('teaparty', {
   // 窗口控制
   minimize: () => ipcRenderer.invoke('win:minimize'),
   toggleMaximize: () => ipcRenderer.invoke('win:toggleMaximize'),
+  isMaximized: () => ipcRenderer.invoke('win:isMaximized'),
+  onMaximizedChange: (callback) => {
+    const handler = (_ev, val) => callback(Boolean(val));
+    ipcRenderer.on('win:maximized', handler);
+    return () => ipcRenderer.removeListener('win:maximized', handler);
+  },
   closeApp: () => ipcRenderer.invoke('win:close'),
 
   // 存档读写

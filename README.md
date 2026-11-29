@@ -2,7 +2,7 @@
 
 > 液态玻璃 × 赛博科技感的多智能体桌面协作客户端（Electron + React + TypeScript + Tailwind CSS）
 
-[![Version](https://img.shields.io/badge/version-v2.2.2-00f0ff?style=flat-square)](https://github.com/ccjk45415/yijie-teaparty/releases/latest)
+[![Version](https://img.shields.io/badge/version-v2.3.0-00f0ff?style=flat-square)](https://github.com/ccjk45415/yijie-teaparty/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-a855f7?style=flat-square)](https://github.com/ccjk45415/yijie-teaparty/releases/latest)
 [![License](https://img.shields.io/badge/license-MIT-10f5a0?style=flat-square)](./LICENSE)
 
@@ -12,16 +12,18 @@
 
 ## 核心特性
 
-- **纯透明大圆角液态玻璃 HUD**：无直角系统外框，22px 丝滑大圆角悬浮窗口，内置 4 套液态背景主题（星穹极光 / 深渊赛博 / 樱花幻境 / 极简暗夜），支持自定义壁纸、透明度、科技坐标网格与紧凑/标准/宽屏布局密度调节。
+- **6 套沉浸式液态玻璃皮肤 × 专属 Web Audio 音效（v2.3.0 全面升级）**：采用 Windows 11 原生系统圆角与主次景深玻璃层级，内置 **星穹极光 / 晨曦白昼（浅色）/ 暖灯茶馆 / 樱花幻境 / 深渊赛博 / 极简曜石** 6 套全局联动皮肤；支持动态流体光晕背景、自定义壁纸、**每套皮肤专属交互音效**（发消息、回复完成、技能调用、切换皮肤及 5 档思考强度 `关闭 → 超高` 阶梯充能音效，均可在设置里自由开关）。
+- **Antigravity 同款实时工作进度胶囊**：AI 工作时顶部实时展示当前动作、已完成步骤数与实时秒表；完成后自动将思考过程与全部搜索/工具记录收起为 1 行极简胶囊，点击随时展开查看详情。
 - **五大智能体引擎统一接入 & 全员实时联网**：
   - **Antigravity（官方会员）**：通过本机 `agy` CLI 免 API Key 直连，自带官方联网搜索与全套工具链。
   - **Codex / GPT（官方会员）**：通过本机 `codex` CLI 复用官方会员，自动开启官方 `--search` 实时联网搜索。
   - **OpenCode GO**：默认接口 `https://opencode.ai/zen/go/v1`，自动注入 `x-opencode-session` 路由头、支持多模态看图与免 Key 实时联网搜索。
   - **DeepSeek Harness (`dsh headless`) 桥接**：自动识别本机 `~/.dsh/profiles`，支持指定 Profile 与 `--patch` 补丁层，把你在 DSH 里装满插件的智能体直接拉进群聊协作！
   - **自定义 OpenAI 兼容 API**：支持自由填写任意 Base URL、API Key、模型名，并可一键拉取在线 `/models` 模型列表。
-- **开放插件与技能生态（v2.2.0 新增）**：
-  - **标准 MCP（Model Context Protocol）第三方插件系统**：支持粘贴通用 `mcpServers` JSON 配置，一键连接并发现工具，让 OpenCode GO 与任意自定义 API 全员都能调用 GitHub、Playwright、文件系统、数据库等社区 MCP 插件，且完整受安全审批策略管辖。
-  - **本地 `SKILL.md` 技能目录自动挂载**：一键扫描复用 `~/.dsh/skills`、`~/.gemini/config/skills`、`~/.yijie_teaparty/skills`、`~/.claude/skills` 或自定义目录中的技能包，群内 AI 可按需读取执行。
+- **开放插件与技能生态（v2.2.0 ~ v2.3.0）**：
+  - **🐠 金鱼独立审稿模式**：顶部栏一键开启，在「接力互审」或队长验收阶段刻意屏蔽冗长群聊历史，仅基于「原始需求 + 最终产物」无偏见独立审查，彻底打破群聊盲区同质化。
+  - **官方内置精选 `SKILL.md` 技能包**：开箱即内置「全栈工程流 (`engineering-workflow`)」「液态高颜值 UI 设计 (`liquid-ui-design`)」「金鱼独立审稿清单 (`goldfish-code-review`)」三套零依赖技能，并自动兼容挂载 `~/.dsh/skills`、`~/.gemini/config/skills`、`~/.claude/skills` 与自定义目录。
+  - **标准 MCP 第三方插件 & 一键预设库**：支持粘贴通用 `mcpServers` JSON，并内置 **Chrome DevTools、Playwright、Filesystem、Fetch、GitHub、MCP Toolbox** 一键预设模板，接入后 OpenCode GO 与自定义 API 全员可用。
 - **独立全局智能体控制舱**：右侧控制舱常驻展示你创建的全部 AI，随时切换模型与思考强度（`关闭 / 低 / 中 / 高 / 超高`），不随切换群组变动；点「邀请 AI」即可从控制舱拉入当前群聊。
 - **4 种群组独立模式（右键左侧群组单独切换）**：
   - **普通聊天**：轻松日常群聊，不拆任务、不自动跑本地修改类工具，但仍可按需实时联网搜索。

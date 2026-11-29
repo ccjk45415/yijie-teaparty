@@ -22,7 +22,9 @@ import {
   ExternalLink,
   Puzzle,
   BookOpen,
+  Volume2,
 } from 'lucide-react';
+import { playSkinSound, playThinkingSound } from '../soundEngine';
 import {
   AgentEngineType,
   AgentProfile,
@@ -100,18 +102,22 @@ export function LocalAvatar({
 
 export function AgentEditorModal({
   existing,
+  bgTheme,
+  soundEnabled,
   onClose,
   onSave,
   onDelete,
 }: {
   existing?: AgentProfile | null;
+  bgTheme?: BgThemePreset;
+  soundEnabled?: boolean;
   onClose: () => void;
   onSave: (profile: AgentProfile) => void;
   onDelete?: (id: string) => void;
 }) {
   const isNew = !existing;
   const [name, setName] = useState(existing?.name || '');
-  const [roleTitle, setRoleTitle] = useState(existing?.roleTitle || '异界智囊');
+  const [roleTitle, setRoleTitle] = useState(existing?.roleTitle || 'AI 助手');
   const [avatarPath, setAvatarPath] = useState<string | null>(existing?.avatarPath || null);
   const [accentColorValue, setAccentColorValue] = useState(existing?.accentColorValue || NEON_SWATCHES[0]);
   const [engineType, setEngineType] = useState<AgentEngineType>(existing?.engineType || 'dshOpenCode');
@@ -317,7 +323,10 @@ export function AgentEditorModal({
                 return (
                   <button
                     key={opt.value}
-                    onClick={() => setThinkingStrength(opt.value)}
+                    onClick={() => {
+                      setThinkingStrength(opt.value);
+                      playThinkingSound(bgTheme, opt.value, soundEnabled);
+                    }}
                     style={sel ? { borderColor: accent, background: `${accent}33` } : undefined}
                     className={`py-2 rounded-xl text-xs border cursor-pointer transition ${
                       sel ? 'text-white font-bold' : 'bg-white/5 border-white/10 text-slate-400'
@@ -482,7 +491,7 @@ export function AgentEditorModal({
                 onSave({
                   id: existing?.id || `agent-${crypto.randomUUID().slice(0, 8)}`,
                   name: name.trim() || '未命名智能体',
-                  roleTitle: roleTitle.trim() || '异界智囊',
+                  roleTitle: roleTitle.trim() || 'AI 助手',
                   avatarPath,
                   accentColorValue,
                   engineType,
@@ -825,11 +834,13 @@ export function SettingsModal({
     { id: 'about' as const, label: tr(lang, 'tabAbout'), icon: Info },
   ];
 
-  const bgThemes: { id: BgThemePreset; name: string; preview: string }[] = [
-    { id: 'aurora', name: '星穹极光', preview: 'from-cyan-500/40 via-slate-900 to-violet-600/40' },
-    { id: 'cyber', name: '深渊赛博', preview: 'from-pink-500/40 via-purple-950 to-cyan-500/40' },
-    { id: 'sakura', name: '樱花幻境', preview: 'from-pink-400/40 via-indigo-950 to-amber-400/30' },
-    { id: 'obsidian', name: '极简暗夜', preview: 'from-slate-800 via-slate-950 to-black' },
+  const bgThemes: { id: BgThemePreset; name: string; desc: string; preview: string }[] = [
+    { id: 'aurora', name: '🌌 星穹极光', desc: '水晶风铃 · 青紫流体', preview: 'from-cyan-500/45 via-slate-900 to-violet-600/45' },
+    { id: 'daylight', name: '☀️ 晨曦白昼', desc: '清脆水滴 · 浅色玻璃', preview: 'from-sky-300/80 via-blue-100 to-violet-200/80 text-slate-900' },
+    { id: 'teahouse', name: '🍵 暖灯茶馆', desc: '温润陶瓷 · 琥珀暖金', preview: 'from-amber-600/45 via-stone-900 to-orange-950/80' },
+    { id: 'sakura', name: '🌸 樱花幻境', desc: '日式铃音 · 粉紫霞光', preview: 'from-pink-400/45 via-indigo-950 to-amber-400/30' },
+    { id: 'cyber', name: '⚡ 深渊赛博', desc: '合成脉冲 · 霓虹品红', preview: 'from-pink-500/45 via-purple-950 to-cyan-500/45' },
+    { id: 'obsidian', name: '🖤 极简曜石', desc: '静音微触 · 纯粹暗灰', preview: 'from-slate-700 via-slate-950 to-black' },
   ];
 
   return (
@@ -959,19 +970,28 @@ export function SettingsModal({
             {tab === 'appearance' && (
               <>
                 <div>
-                  <div className="text-xs text-slate-400 mb-2">{tr(lang, 'bgThemeLabel')}</div>
-                  <div className="grid grid-cols-2 gap-2.5">
+                  <div className="text-xs text-slate-400 mb-2">沉浸式液态皮肤（背景 × 材质 × 专属音效联动）</div>
+                  <div className="grid grid-cols-3 gap-2">
                     {bgThemes.map((bt) => {
                       const sel = (form.bgTheme || 'aurora') === bt.id && !form.customBgPath;
+                      const isLightCard = bt.id === 'daylight';
                       return (
                         <button
                           key={bt.id}
-                          onClick={() => setForm({ ...form, bgTheme: bt.id, customBgPath: null })}
-                          className={`p-3 rounded-xl border text-left cursor-pointer transition bg-gradient-to-br ${bt.preview} ${
-                            sel ? 'border-cyan-400 ring-1 ring-cyan-400/60' : 'border-white/15 hover:border-white/35'
+                          onClick={() => {
+                            setForm({ ...form, bgTheme: bt.id, customBgPath: null });
+                            playSkinSound(bt.id, 'themeSwitch', form.soundEnabled !== false);
+                          }}
+                          className={`p-2.5 rounded-xl border text-left cursor-pointer transition bg-gradient-to-br ${bt.preview} ${
+                            sel ? 'border-cyan-400 ring-1 ring-cyan-400/70 scale-[1.01]' : 'border-white/15 hover:border-white/40'
                           }`}
                         >
-                          <div className="text-xs font-bold text-white">{bt.name}</div>
+                          <div className={`text-xs font-bold ${isLightCard ? '!text-slate-900' : 'text-white'}`}>
+                            {bt.name}
+                          </div>
+                          <div className={`text-[10px] mt-0.5 ${isLightCard ? '!text-slate-600' : 'text-slate-300/80'}`}>
+                            {bt.desc}
+                          </div>
                         </button>
                       );
                     })}
@@ -1022,15 +1042,47 @@ export function SettingsModal({
                   />
                 </div>
 
-                <label className="flex items-center justify-between p-3 rounded-xl bg-black/25 border border-white/10 cursor-pointer">
-                  <span className="text-xs text-slate-200">{tr(lang, 'showGridLabel')}</span>
-                  <input
-                    type="checkbox"
-                    checked={form.showTechGrid !== false}
-                    onChange={(e) => setForm({ ...form, showTechGrid: e.target.checked })}
-                    className="accent-cyan-400 w-4 h-4"
-                  />
-                </label>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <label className="flex items-center justify-between p-3 rounded-xl bg-black/25 border border-white/10 cursor-pointer">
+                    <span className="text-xs text-slate-200">{tr(lang, 'showGridLabel')}</span>
+                    <input
+                      type="checkbox"
+                      checked={form.showTechGrid !== false}
+                      onChange={(e) => setForm({ ...form, showTechGrid: e.target.checked })}
+                      className="accent-cyan-400 w-4 h-4"
+                    />
+                  </label>
+                  <label className="flex items-center justify-between p-3 rounded-xl bg-black/25 border border-white/10 cursor-pointer">
+                    <span className="text-xs text-slate-200">动态流体光晕背景</span>
+                    <input
+                      type="checkbox"
+                      checked={form.ambientMotion !== false}
+                      onChange={(e) => setForm({ ...form, ambientMotion: e.target.checked })}
+                      className="accent-cyan-400 w-4 h-4"
+                    />
+                  </label>
+                </div>
+
+                <div className="flex items-center justify-between p-3 rounded-xl bg-black/25 border border-white/10">
+                  <label className="flex items-center gap-2.5 cursor-pointer flex-1">
+                    <input
+                      type="checkbox"
+                      checked={form.soundEnabled !== false}
+                      onChange={(e) => setForm({ ...form, soundEnabled: e.target.checked })}
+                      className="accent-cyan-400 w-4 h-4"
+                    />
+                    <div>
+                      <div className="text-xs text-slate-200 font-semibold">皮肤专属交互音效</div>
+                      <div className="text-[10.5px] text-slate-400">发消息、AI 回复完成、技能调用与切换皮肤时播放对应乐器音效</div>
+                    </div>
+                  </label>
+                  <button
+                    onClick={() => playSkinSound(form.bgTheme || 'aurora', 'themeSwitch', true)}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-400/15 border border-cyan-400/40 text-cyan-200 text-[11px] hover:bg-cyan-400/25 cursor-pointer shrink-0"
+                  >
+                    <Volume2 size={13} /> 试听音效
+                  </button>
+                </div>
 
                 <div>
                   <div className="text-xs text-slate-400 mb-2">{tr(lang, 'layoutDensityLabel')}</div>
@@ -1157,6 +1209,103 @@ export function SettingsModal({
                       </div>
                     </div>
                   )}
+
+                  {/* 常用 MCP 插件一键预设模板库 */}
+                  <div className="p-2.5 rounded-xl bg-white/[0.03] border border-white/10 space-y-1.5">
+                    <div className="text-[11px] text-slate-300 font-semibold">✨ 常用 MCP 插件一键预设（点选自动填入模板）</div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {(
+                        [
+                          {
+                            label: 'Chrome DevTools',
+                            desc: '前端调试：读控制台报错、DOM 与性能',
+                            json: {
+                              mcpServers: {
+                                'chrome-devtools': {
+                                  command: 'npx',
+                                  args: ['-y', 'chrome-devtools-mcp@latest'],
+                                },
+                              },
+                            },
+                          },
+                          {
+                            label: 'Playwright 浏览器',
+                            desc: '自动操控浏览器打开网页、点击与截图验证',
+                            json: {
+                              mcpServers: {
+                                playwright: {
+                                  command: 'npx',
+                                  args: ['-y', '@playwright/mcp@latest'],
+                                },
+                              },
+                            },
+                          },
+                          {
+                            label: 'Filesystem 文件系统',
+                            desc: '跨目录安全读写指定文件夹',
+                            json: {
+                              mcpServers: {
+                                filesystem: {
+                                  command: 'npx',
+                                  args: ['-y', '@modelcontextprotocol/server-filesystem', 'D:/Projects'],
+                                },
+                              },
+                            },
+                          },
+                          {
+                            label: 'Fetch 网页抓取',
+                            desc: '高质量抓取任意网页转 Markdown（需 uvx）',
+                            json: {
+                              mcpServers: {
+                                fetch: {
+                                  command: 'uvx',
+                                  args: ['mcp-server-fetch'],
+                                },
+                              },
+                            },
+                          },
+                          {
+                            label: 'GitHub 仓库',
+                            desc: '读写 Issue、PR 与仓库代码（需填 Token）',
+                            json: {
+                              mcpServers: {
+                                github: {
+                                  command: 'npx',
+                                  args: ['-y', '@modelcontextprotocol/server-github'],
+                                  env: { GITHUB_PERSONAL_ACCESS_TOKEN: 'ghp_请替换为你的Token' },
+                                },
+                              },
+                            },
+                          },
+                          {
+                            label: 'MCP Toolbox (数据库)',
+                            desc: '安全查询数据库（配合危险操作审批）',
+                            json: {
+                              mcpServers: {
+                                'mcp-toolbox': {
+                                  command: 'toolbox',
+                                  args: ['--tools-file', 'tools.yaml', '--stdio'],
+                                },
+                              },
+                            },
+                          },
+                        ] as const
+                      ).map((preset) => (
+                        <button
+                          key={preset.label}
+                          title={preset.desc}
+                          onClick={() => {
+                            setMcpJsonInput(JSON.stringify(preset.json, null, 2));
+                            setShowJsonImport(true);
+                            setMcpImportErr('');
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-cyan-400/10 border border-cyan-400/30 text-[11px] text-cyan-200 hover:bg-cyan-400/20 cursor-pointer transition"
+                        >
+                          + {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
 
                   {(form.mcpServers || []).length === 0 ? (
                     <div className="p-3 rounded-xl bg-black/25 border border-white/10 text-[11px] text-slate-400">

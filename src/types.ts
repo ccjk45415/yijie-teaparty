@@ -1,13 +1,13 @@
 import type { AppLanguage } from './i18n';
 
-export const APP_VERSION = '2.2.2';
+export const APP_VERSION = '2.3.0';
 export const GITHUB_REPO = 'ccjk45415/yijie-teaparty';
 
 export type AgentEngineType = 'antigravity' | 'codex' | 'dshOpenCode' | 'customApi' | 'dshCli';
 export type ThinkingStrength = 'minimal' | 'low' | 'medium' | 'high' | 'max';
 export type CollaborationMode = 'normalChat' | 'freeChat' | 'orchestrated' | 'relay';
 export type PermissionPolicy = 'readOnly' | 'askOnWrite' | 'autoRun';
-export type BgThemePreset = 'aurora' | 'cyber' | 'sakura' | 'obsidian';
+export type BgThemePreset = 'aurora' | 'daylight' | 'teahouse' | 'sakura' | 'cyber' | 'obsidian';
 export type LayoutDensity = 'compact' | 'standard' | 'spacious';
 
 export const ENGINE_META: Record<
@@ -205,6 +205,9 @@ export interface ChatMessage {
   modelUsed?: string;
   thinkingUsed?: ThinkingStrength;
   toolRecords?: ToolRecord[];
+  liveStatus?: string;
+  startedAt?: number;
+  durationSec?: number;
   isStreaming?: boolean;
   isError?: boolean;
   timestamp: string;
@@ -228,6 +231,7 @@ export interface ChatGroup {
   description: string;
   workspacePath: string;
   collaborationMode: CollaborationMode;
+  goldfishReview?: boolean;
   leaderAgentId: string;
   memberAgentIds: string[];
   maxAutoTurns: number;
@@ -239,6 +243,8 @@ export interface AppSettings {
   bgTheme?: BgThemePreset;
   customBgPath?: string | null;
   showTechGrid?: boolean;
+  ambientMotion?: boolean;
+  soundEnabled?: boolean;
   layoutDensity?: LayoutDensity;
   ultraLiquidGlass: boolean;
   glassOpacity: number;
@@ -297,13 +303,13 @@ export function createSeedState(): AppStateData {
   const agy: AgentProfile = {
     id: 'agent-agy',
     name: 'Antigravity',
-    roleTitle: '星穹总控 · 架构与全栈规划',
+    roleTitle: '架构与全栈规划',
     accentColorValue: 0xff00f0ff,
     engineType: 'antigravity',
     modelName: 'gemini-4-neon-medium',
     modelPresets: ENGINE_META.antigravity.models,
     thinkingStrength: 'medium',
-    systemPrompt: '你是《异界茶话会》里的 Antigravity，擅长全局架构设计、任务拆解与跨工具协同。',
+    systemPrompt: '你是 Antigravity，擅长全局架构设计、任务拆解与跨工具协同。',
     baseUrl: '',
     apiKey: '',
     dshProfile: 'desktop',
@@ -313,13 +319,13 @@ export function createSeedState(): AppStateData {
   const codex: AgentProfile = {
     id: 'agent-codex',
     name: 'Codex',
-    roleTitle: '量子代码官 · 工程实现与终端执行',
+    roleTitle: '工程实现与代码执行',
     accentColorValue: 0xff10f5a0,
     engineType: 'codex',
     modelName: 'gpt-6.1-terra',
     modelPresets: ENGINE_META.codex.models,
     thinkingStrength: 'medium',
-    systemPrompt: '你是《异界茶话会》里的 Codex，擅长高质量代码编写、排查 Bug 与命令执行。',
+    systemPrompt: '你是 Codex，擅长高质量代码编写、排查 Bug 与命令执行。',
     baseUrl: '',
     apiKey: '',
     dshProfile: 'desktop',
@@ -329,13 +335,13 @@ export function createSeedState(): AppStateData {
   const dsh: AgentProfile = {
     id: 'agent-dsh',
     name: 'OpenCode GO',
-    roleTitle: '深渊洞察者 · 深度推理与审查参谋',
+    roleTitle: '深度推理与代码审查',
     accentColorValue: 0xffa855f7,
     engineType: 'dshOpenCode',
     modelName: 'deepseek-v4.1-flash',
     modelPresets: ENGINE_META.dshOpenCode.models,
     thinkingStrength: 'medium',
-    systemPrompt: '你是《异界茶话会》里的深度推理参谋，擅长逻辑拆解、创意脑暴与代码审查。',
+    systemPrompt: '你是深度推理与审查参谋，擅长逻辑拆解、创意脑暴与代码审查。',
     baseUrl: 'https://opencode.ai/zen/go/v1',
     apiKey: '',
     dshProfile: 'desktop',
@@ -344,7 +350,7 @@ export function createSeedState(): AppStateData {
   };
   const g: ChatGroup = {
     id: 'group-core',
-    name: '星穹核心圆桌厅',
+    name: '核心协作群',
     description: 'Antigravity × Codex × OpenCode GO 联合协作主场',
     workspacePath: '',
     collaborationMode: 'normalChat',
@@ -376,6 +382,8 @@ export function createSeedState(): AppStateData {
       bgTheme: 'aurora',
       customBgPath: null,
       showTechGrid: true,
+      ambientMotion: true,
+      soundEnabled: true,
       layoutDensity: 'standard',
       ultraLiquidGlass: true,
       glassOpacity: 0.78,
@@ -384,7 +392,7 @@ export function createSeedState(): AppStateData {
       agyPath: 'agy',
       codexPath: 'codex',
       dshPath: 'dsh',
-      userName: '馆主',
+      userName: '用户',
       maxToolRounds: 20,
       githubRepo: GITHUB_REPO,
       mcpServers: [],
@@ -399,6 +407,8 @@ declare global {
     teaparty: {
       minimize: () => Promise<void>;
       toggleMaximize: () => Promise<void>;
+      isMaximized: () => Promise<boolean>;
+      onMaximizedChange: (cb: (val: boolean) => void) => () => void;
       closeApp: () => Promise<void>;
       loadState: () => Promise<AppStateData | null>;
       saveState: (data: AppStateData) => Promise<boolean>;

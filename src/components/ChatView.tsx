@@ -214,8 +214,17 @@ export function ChatView({
   const [lightboxImg, setLightboxImg] = useState<string | null>(null);
   const [expandedThoughts, setExpandedThoughts] = useState<Record<string, boolean>>({});
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
+  const [expandedActivity, setExpandedActivity] = useState<Record<string, boolean>>({});
+  const [nowTick, setNowTick] = useState(() => Date.now());
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+
+  const hasStreaming = messages.some((m) => m.isStreaming);
+  useEffect(() => {
+    if (!hasStreaming) return;
+    const timer = setInterval(() => setNowTick(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [hasStreaming]);
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -432,12 +441,15 @@ export function ChatView({
                     setCtxMenu({ x: e.clientX, y: e.clientY, msg });
                   }}
                   style={{
-                    borderColor: msg.isError ? '#ff4d6d88' : `${accent}${msg.isStreaming ? '88' : '38'}`,
-                    background: isUser
-                      ? 'linear-gradient(145deg, rgba(14, 48, 88, 0.72), rgba(8, 26, 54, 0.82))'
-                      : undefined,
+                    borderColor: msg.isError ? '#ff4d6d88' : `${accent}${msg.isStreaming ? 'aa' : '42'}`,
+                    backgroundImage: isUser
+                      ? 'linear-gradient(145deg, rgba(14, 72, 138, 0.42), rgba(8, 32, 68, 0.56))'
+                      : `linear-gradient(135deg, ${accent}18 0%, transparent 46%)`,
+                    boxShadow: msg.isStreaming
+                      ? `0 0 24px ${accent}34, inset 0 1px 0 ${accent}44`
+                      : `0 8px 24px rgba(0, 0, 0, 0.22), inset 0 1px 0 ${accent}24`,
                   }}
-                  className={`liquid-glass rounded-2xl ${layoutDensity === 'compact' ? 'px-3 py-2 space-y-1.5' : layoutDensity === 'spacious' ? 'px-5 py-4 space-y-3' : 'px-4 py-3 space-y-2.5'}`}
+                  className={`liquid-glass rounded-2xl transition-shadow ${layoutDensity === 'compact' ? 'px-3 py-2 space-y-1.5' : layoutDensity === 'spacious' ? 'px-5 py-4 space-y-3' : 'px-4 py-3 space-y-2.5'}`}
                 >
                   {/* 引用摘录 */}
                   {msg.replyToSender && msg.replyToSnippet && (
@@ -449,62 +461,158 @@ export function ChatView({
                     </div>
                   )}
 
-                  {/* 可折叠思考链 */}
-                  {msg.thoughtProcess && msg.thoughtProcess.trim() && (
-                    <div className="rounded-xl bg-black/35 border border-white/10 overflow-hidden">
-                      <button
-                        onClick={() =>
-                          setExpandedThoughts((prev) => ({ ...prev, [msg.id]: !thoughtOpen }))
-                        }
-                        className="w-full flex items-center justify-between px-3 py-1.5 text-[11px] text-cyan-300 cursor-pointer hover:bg-white/5"
-                      >
-                        <span>{msg.isStreaming ? '深度推演中...' : '思考过程（点击展开/收起）'}</span>
-                        {thoughtOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
-                      </button>
-                      {thoughtOpen && (
-                        <div className="px-3 pb-2.5 text-[11.5px] text-slate-400 whitespace-pre-wrap leading-relaxed select-text">
-                          {msg.thoughtProcess.trim()}
-                        </div>
-                      )}
-                    </div>
-                  )}
+                  {/* Antigravity 同款：实时工作进度条 + 默认收起的思考与技能折叠胶囊 */}
+                  {(() => {
+                    const hasThought = Boolean(msg.thoughtProcess && msg.thoughtProcess.trim());
+                    const tools = msg.toolRecords || [];
+                    const hasTools = tools.length > 0;
+                    const showActivityBar = msg.isStreaming || hasThought || hasTools;
+                    if (!showActivityBar) return null;
 
-                  {/* 技能执行卡片 */}
-                  {msg.toolRecords && msg.toolRecords.length > 0 && (
-                    <div className="space-y-1.5">
-                      {msg.toolRecords.map((t) => {
-                        const open = Boolean(expandedTools[t.id]);
-                        const color =
-                          t.status === 'success'
-                            ? 'text-emerald-300 border-emerald-400/35'
-                            : t.status === 'running'
-                              ? 'text-cyan-300 border-cyan-400/45'
-                              : t.status === 'pendingApproval'
-                                ? 'text-amber-300 border-amber-400/45'
-                                : 'text-rose-300 border-rose-400/40';
-                        return (
-                          <div key={t.id} className={`rounded-xl bg-black/40 border ${color} overflow-hidden`}>
-                            <button
-                              onClick={() =>
-                                setExpandedTools((prev) => ({ ...prev, [t.id]: !open }))
-                              }
-                              className="w-full flex items-center gap-2 px-2.5 py-1.5 text-[11.5px] cursor-pointer hover:bg-white/5"
-                            >
-                              <Terminal size={13} />
-                              <span className="flex-1 text-left truncate font-medium">{t.summary}</span>
-                              {open ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
-                            </button>
-                            {open && (t.argumentsText || t.outputText) && (
-                              <div className="px-3 pb-2 text-[11px] font-mono text-slate-300 whitespace-pre-wrap max-h-52 overflow-y-auto border-t border-white/10 pt-1.5 select-text">
-                                {t.argumentsText && <div className="text-slate-400 mb-1">参数: {t.argumentsText}</div>}
-                                {t.outputText}
+                    const activityOpen = Boolean(expandedActivity[msg.id]);
+                    const elapsed = msg.isStreaming
+                      ? msg.startedAt
+                        ? Math.max(1, Math.round((nowTick - msg.startedAt) / 1000))
+                        : 1
+                      : msg.durationSec;
+
+                    const doneCount = tools.filter((t) => t.status === 'success').length;
+                    const toolKinds = Array.from(
+                      new Set(
+                        tools.map((t) => {
+                          const s = t.summary || t.toolName || '';
+                          const head = s.split(/[：:]/)[0].trim();
+                          return head || t.toolName;
+                        })
+                      )
+                    ).slice(0, 3);
+
+                    const headerSummary = msg.isStreaming
+                      ? msg.liveStatus || '正在思考与执行任务...'
+                      : [
+                          hasThought ? '已深度思考' : '',
+                          hasTools
+                            ? `执行 ${tools.length} 项技能${toolKinds.length ? `（${toolKinds.join('、')}${tools.length > 3 ? '…' : ''}）` : ''}`
+                            : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ');
+
+                    return (
+                      <div className="rounded-xl bg-black/25 border border-white/10 overflow-hidden">
+                        <button
+                          onClick={() =>
+                            setExpandedActivity((prev) => ({ ...prev, [msg.id]: !activityOpen }))
+                          }
+                          className="w-full flex items-center gap-2 px-3 py-1.5 text-[11.5px] cursor-pointer hover:bg-white/5 transition"
+                        >
+                          {msg.isStreaming ? (
+                            <span
+                              style={{ background: accent, boxShadow: `0 0 8px ${accent}` }}
+                              className="w-2 h-2 rounded-full animate-pulse shrink-0"
+                            />
+                          ) : (
+                            <span className="w-2 h-2 rounded-full bg-emerald-400/80 shrink-0" />
+                          )}
+                          <span className="flex-1 text-left truncate text-slate-300 font-medium">
+                            {headerSummary}
+                          </span>
+                          {hasTools && (
+                            <span className="text-[10.5px] px-1.5 py-0.5 rounded-md bg-white/5 text-slate-400 font-mono shrink-0">
+                              {doneCount}/{tools.length} steps
+                            </span>
+                          )}
+                          {elapsed != null && (
+                            <span className="text-[10.5px] text-slate-400 font-mono shrink-0">
+                              {msg.isStreaming ? `已工作 ${elapsed}s` : `${elapsed}s`}
+                            </span>
+                          )}
+                          {activityOpen ? (
+                            <ChevronUp size={13} className="text-slate-400 shrink-0" />
+                          ) : (
+                            <ChevronDown size={13} className="text-slate-400 shrink-0" />
+                          )}
+                        </button>
+
+                        {activityOpen && (
+                          <div className="px-2.5 pb-2.5 pt-1.5 space-y-2 border-t border-white/10">
+                            {hasThought && (
+                              <div className="rounded-lg bg-black/30 border border-white/10 overflow-hidden">
+                                <button
+                                  onClick={() =>
+                                    setExpandedThoughts((prev) => ({ ...prev, [msg.id]: !thoughtOpen }))
+                                  }
+                                  className="w-full flex items-center justify-between px-2.5 py-1.5 text-[11px] text-cyan-300 cursor-pointer hover:bg-white/5"
+                                >
+                                  <span>{msg.isStreaming ? '✦ 思考推演详情' : '✦ 思考过程（点击展开全文）'}</span>
+                                  {thoughtOpen ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                                </button>
+                                {thoughtOpen && (
+                                  <div className="px-2.5 pb-2 text-[11.5px] text-slate-400 whitespace-pre-wrap leading-relaxed select-text max-h-56 overflow-y-auto">
+                                    {msg.thoughtProcess!.trim()}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+
+                            {hasTools && (
+                              <div className="space-y-1">
+                                {tools.map((t) => {
+                                  const open = Boolean(expandedTools[t.id]);
+                                  const dotColor =
+                                    t.status === 'success'
+                                      ? 'bg-emerald-400'
+                                      : t.status === 'running'
+                                        ? 'bg-cyan-400 animate-pulse'
+                                        : t.status === 'pendingApproval'
+                                          ? 'bg-amber-400 animate-pulse'
+                                          : 'bg-rose-400';
+                                  const textColor =
+                                    t.status === 'success'
+                                      ? 'text-emerald-300'
+                                      : t.status === 'running'
+                                        ? 'text-cyan-300'
+                                        : t.status === 'pendingApproval'
+                                          ? 'text-amber-300'
+                                          : 'text-rose-300';
+                                  return (
+                                    <div key={t.id} className="rounded-lg bg-black/30 border border-white/10 overflow-hidden">
+                                      <button
+                                        onClick={() =>
+                                          setExpandedTools((prev) => ({ ...prev, [t.id]: !open }))
+                                        }
+                                        className="w-full flex items-center gap-2 px-2.5 py-1.5 text-[11px] cursor-pointer hover:bg-white/5"
+                                      >
+                                        <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotColor}`} />
+                                        <Terminal size={12} className={`${textColor} shrink-0`} />
+                                        <span className={`flex-1 text-left truncate font-medium ${textColor}`}>
+                                          {t.summary}
+                                        </span>
+                                        {(t.argumentsText || t.outputText) &&
+                                          (open ? (
+                                            <ChevronUp size={12} className="text-slate-400 shrink-0" />
+                                          ) : (
+                                            <ChevronDown size={12} className="text-slate-400 shrink-0" />
+                                          ))}
+                                      </button>
+                                      {open && (t.argumentsText || t.outputText) && (
+                                        <div className="px-2.5 pb-2 text-[11px] font-mono text-slate-300 whitespace-pre-wrap max-h-48 overflow-y-auto border-t border-white/10 pt-1.5 select-text">
+                                          {t.argumentsText && (
+                                            <div className="text-slate-400 mb-1">参数: {t.argumentsText}</div>
+                                          )}
+                                          {t.outputText}
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                })}
                               </div>
                             )}
                           </div>
-                        );
-                      })}
-                    </div>
-                  )}
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   {/* 正文 Markdown */}
                   {msg.content ? (
@@ -522,7 +630,7 @@ export function ChatView({
                       }}
                     />
                   ) : msg.isStreaming ? (
-                    <div className="text-xs text-slate-400">正在编织星穹回复...</div>
+                    <div className="text-xs text-slate-400">正在生成回复...</div>
                   ) : null}
 
                   {/* 图片附件缩略图 */}

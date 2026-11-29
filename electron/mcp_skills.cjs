@@ -50,13 +50,18 @@ function parseSkillMarkdown(content, fallbackName) {
   return { name, description };
 }
 
+const BUILTIN_SKILLS_DIR = path.join(__dirname, 'builtin_skills');
+
 function scanLocalSkills(skillDirs) {
-  const dirs = Array.isArray(skillDirs) && skillDirs.length ? skillDirs : DEFAULT_SKILL_DIRS;
+  const userDirs = Array.isArray(skillDirs) && skillDirs.length ? skillDirs : DEFAULT_SKILL_DIRS;
+  const dirEntries = [
+    { rawDir: '内置官方技能', absDir: BUILTIN_SKILLS_DIR },
+    ...userDirs.map((rawDir) => ({ rawDir, absDir: expandHome(rawDir) })),
+  ];
   const results = [];
   const seen = new Set();
 
-  for (const rawDir of dirs) {
-    const absDir = expandHome(rawDir);
+  for (const { rawDir, absDir } of dirEntries) {
     if (!absDir || !fs.existsSync(absDir)) continue;
 
     let entries = [];

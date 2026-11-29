@@ -37,6 +37,7 @@ import {
   UpdateCheckResult,
 } from './types';
 import { tr } from './i18n';
+import { playSkinSound, playThinkingSound } from './soundEngine';
 import { ChatView } from './components/ChatView';
 import {
   AgentEditorModal,
@@ -68,6 +69,15 @@ export default function App() {
   const [customBgUrl, setCustomBgUrl] = useState<string | null>(null);
   const [updateBanner, setUpdateBanner] = useState<UpdateCheckResult | null>(null);
   const [showUpdateModal, setShowUpdateModal] = useState(false);
+  const [isMaximized, setIsMaximized] = useState(false);
+
+  useEffect(() => {
+    window.teaparty.isMaximized?.().then((v) => setIsMaximized(Boolean(v)));
+    const unsub = window.teaparty.onMaximizedChange?.((v) => setIsMaximized(Boolean(v)));
+    return () => {
+      if (typeof unsub === 'function') unsub();
+    };
+  }, []);
 
   const dataRef = useRef<AppStateData | null>(null);
   dataRef.current = data;
@@ -155,21 +165,32 @@ export default function App() {
       setData((prev) => {
         if (!prev) return prev;
         let nextAgents = prev.agents;
+        const list = prev.messagesByGroup[groupId] || [];
         if (ev.type === 'status') {
           nextAgents = prev.agents.map((a) => (a.id === agentId ? { ...a, isBusy: true, statusText: ev.text } : a));
-          return { ...prev, agents: nextAgents };
+          const updatedList = list.map((m) => (m.id === msgId ? { ...m, liveStatus: ev.text } : m));
+          return { ...prev, agents: nextAgents, messagesByGroup: { ...prev.messagesByGroup, [groupId]: updatedList } };
         }
-        const list = prev.messagesByGroup[groupId] || [];
         const nextList = list.map((m) => {
           if (m.id !== msgId) return m;
           if (ev.type === 'thought') {
-            return { ...m, thoughtProcess: (m.thoughtProcess || '') + (ev.delta || '') };
+            return {
+              ...m,
+              thoughtProcess: (m.thoughtProcess || '') + (ev.delta || ''),
+              liveStatus: m.toolRecords?.some((t) => t.status === 'running') ? m.liveStatus : '正在深度思考推演...',
+            };
           }
           if (ev.type === 'text') {
-            return { ...m, content: (m.content || '') + (ev.delta || '') };
+            return { ...m, content: (m.content || '') + (ev.delta || ''), liveStatus: '正在组织回复...' };
           }
           if (ev.type === 'tool_start' && ev.record) {
-            return { ...m, toolRecords: [...(m.toolRecords || []), ev.record] };
+            const recs = m.toolRecords || [];
+            const exists = recs.some((r) => r.id === ev.record.id);
+            return {
+              ...m,
+              toolRecords: exists ? recs.map((r) => (r.id === ev.record.id ? ev.record : r)) : [...recs, ev.record],
+              liveStatus: ev.record.summary || `正在调用：${ev.record.toolName}`,
+            };
           }
           if (ev.type === 'tool_update' && ev.record) {
             const recs = m.toolRecords || [];
@@ -177,6 +198,10 @@ export default function App() {
             return {
               ...m,
               toolRecords: exists ? recs.map((r) => (r.id === ev.record.id ? ev.record : r)) : [...recs, ev.record],
+              liveStatus:
+                ev.record.status === 'running'
+                  ? ev.record.summary || m.liveStatus
+                  : '正在整理执行结果...',
             };
           }
           if (ev.type === 'error') {
@@ -184,6 +209,8 @@ export default function App() {
               ...m,
               isError: true,
               isStreaming: false,
+              liveStatus: '',
+              durationSec: m.startedAt ? Math.max(1, Math.round((Date.now() - m.startedAt) / 1000)) : m.durationSec,
               content: m.content ? `${m.content}\n\n⚠️ ${ev.message}` : ev.message,
             };
           }
@@ -191,11 +218,20 @@ export default function App() {
             return {
               ...m,
               isStreaming: false,
+              liveStatus: '',
+              durationSec: m.startedAt ? Math.max(1, Math.round((Date.now() - m.startedAt) / 1000)) : m.durationSec,
               content: m.content || (cancelledRef.current ? '⏹️ 已手动中断本次生成。' : '（已完成操作）'),
             };
           }
           return m;
         });
+        if (ev.type === 'tool_start') {
+          const st = dataRef.current?.settings;
+          playSkinSound(st?.bgTheme, 'toolCall', st?.soundEnabled);
+        } else if (ev.type === 'done') {
+          const st = dataRef.current?.settings;
+          playSkinSound(st?.bgTheme, 'replyDone', st?.soundEnabled);
+        }
         if (ev.type === 'done') {
           nextAgents = prev.agents.map((a) => (a.id === agentId ? { ...a, isBusy: false, statusText: '待命中' } : a));
         }
@@ -295,7 +331,12 @@ export default function App() {
     });
   };
 
-  const invokeSingleAgent = async (agent: AgentProfile, group: ChatGroup, extraDirective: string) => {
+  const invokeSingleAgent = async (
+    agent: AgentProfile,
+    group: ChatGroup,
+    extraDirective: string,
+    goldfishReview = false
+  ) => {
     const latestSnap = dataRef.current!;
     const latestAgent = latestSnap.agents.find((a) => a.id === agent.id) || agent;
     const members = group.memberAgentIds
@@ -318,6 +359,8 @@ export default function App() {
       modelUsed: latestAgent.modelName,
       thinkingUsed: latestAgent.thinkingStrength,
       toolRecords: [],
+      liveStatus: '正在唤醒智能体...',
+      startedAt: Date.now(),
       isStreaming: true,
       timestamp: new Date().toISOString(),
     });
@@ -341,6 +384,7 @@ export default function App() {
       history,
       extraDirective,
       settings: latestSnap.settings,
+      goldfishReview,
     });
     // 同步把本轮完整回复写入 dataRef，确保多 AI 连续接力时下位队友能立即看到完整内容
     if (dataRef.current && reply) {
@@ -368,24 +412,26 @@ export default function App() {
       ? replyTo.content.replace(/\n/g, ' ').slice(0, 60)
       : null;
 
+    const userName = data.settings.userName || '用户';
     appendMessage(group.id, {
       id: crypto.randomUUID(),
       groupId: group.id,
       senderType: 'user',
       senderId: 'user',
-      senderName: data.settings.userName || '馆主',
+      senderName: userName,
       content: effective,
       attachmentPaths: attachments,
       replyToSender: replyTo?.senderName || null,
       replyToSnippet: snippet,
       timestamp: new Date().toISOString(),
     });
+    playSkinSound(data.settings.bgTheme, 'send', data.settings.soundEnabled);
 
     cancelledRef.current = false;
     setIsOrchestrating(true);
 
     try {
-      const replyHint = replyTo ? `（馆主引用了 ${replyTo.senderName} 的发言：“${snippet}”）` : '';
+      const replyHint = replyTo ? `（${userName}引用了 ${replyTo.senderName} 的发言：“${snippet}”）` : '';
       const mentioned = extractMentioned(effective, members);
       const isAll = effective.includes('@全体') || effective.includes('@all');
       const isNormal = group.collaborationMode === 'normalChat';
@@ -405,7 +451,8 @@ export default function App() {
             group,
             isFollow
               ? `刚才有队友在群里 @了你，请自然接话回应；如需收尾请不要再 @其他队友。${normalSuffix}`
-              : `馆主在群里直接 @了你，请针对馆主的发言回应。${replyHint} ${normalSuffix}`
+              : `${userName}在群里直接 @了你，请针对${userName}的发言回应。${replyHint} ${normalSuffix}`,
+            Boolean(isFollow && group.goldfishReview)
           );
           hops++;
           if (cancelledRef.current || hops >= maxHops) break;
@@ -429,8 +476,8 @@ export default function App() {
             group,
             isInitial
               ? isNormal
-                ? `当前为【普通聊天模式】，请像朋友一样轻松自然地回复馆主或接队友的话，简短有趣即可。${replyHint}`
-                : `这是自由茶话会讨论，请结合馆主与队友的发言发表看法或行动。${replyHint}`
+                ? `当前为【普通聊天模式】，请像朋友一样轻松自然地回复${userName}或接队友的话，简短有趣即可。${replyHint}`
+                : `这是自由讨论模式，请结合${userName}与队友的发言发表看法或行动。${replyHint}`
               : `刚才有队友在群里 @了你，请自然接话回应；如需收尾请不要再 @其他队友。${normalSuffix}`
           );
           turns++;
@@ -452,7 +499,7 @@ export default function App() {
         const leaderReply = await invokeSingleAgent(
           leader,
           group,
-          `你是本群【主控队长】。请分析馆主需求：如需分工，请按行用 [TASK:@队友名] 任务内容 分配给：\n${roster}`
+          `你是本群【主控队长】。请分析${userName}的需求：如需分工，请按行用 [TASK:@队友名] 任务内容 分配给：\n${roster}`
         );
         if (!cancelledRef.current && teammates.length) {
           const assigned: { ag: AgentProfile; taskId: string; title: string }[] = [];
@@ -511,7 +558,12 @@ export default function App() {
             });
           }
           if (!cancelledRef.current && assigned.length) {
-            await invokeSingleAgent(leader, group, '队友已全部汇报完成，请你作为队长验收并做最终总结交付给馆主。');
+            await invokeSingleAgent(
+              leader,
+              group,
+              `队友已全部汇报完成，请你作为队长验收并做最终总结交付给${userName}。`,
+              Boolean(group.goldfishReview)
+            );
           }
         }
       } else if (group.collaborationMode === 'relay') {
@@ -522,7 +574,8 @@ export default function App() {
           const reply = await invokeSingleAgent(
             cur,
             group,
-            `当前为【接力互审模式】（第 ${i + 1}/${maxT} 轮）。如需队友接力或 Review 请在末尾 @对方（可选：${others.map((o) => '@' + o.name).join('、')}）；若已圆满完成请直接收尾。`
+            `当前为【接力互审模式】（第 ${i + 1}/${maxT} 轮）。如需队友接力或 Review 请在末尾 @对方（可选：${others.map((o) => '@' + o.name).join('、')}）；若已圆满完成请直接收尾。`,
+            Boolean(i > 0 && group.goldfishReview)
           );
           const next = extractMentioned(reply, others)[0];
           if (!next) break;
@@ -564,19 +617,32 @@ export default function App() {
 
   return (
     <div
-      style={{ clipPath: 'inset(0 round 22px)', isolation: 'isolate' }}
-      className="w-full h-full relative overflow-hidden rounded-[22px] border border-cyan-400/20 bg-[#060a16]"
+      data-theme={data.settings.bgTheme || 'aurora'}
+      style={{ backgroundColor: 'var(--root-base)' }}
+      className="w-full h-full relative overflow-hidden"
     >
       {customBgUrl ? (
         <>
           <img src={customBgUrl} alt="bg" className="absolute inset-0 w-full h-full object-cover" />
           <div
-            style={{ background: `rgba(6, 10, 22, ${data.settings.glassOpacity ?? 0.65})` }}
+            style={{
+              background:
+                data.settings.bgTheme === 'daylight'
+                  ? `rgba(240, 246, 255, ${data.settings.glassOpacity ?? 0.58})`
+                  : `rgba(6, 10, 22, ${data.settings.glassOpacity ?? 0.65})`,
+            }}
             className="absolute inset-0"
           />
         </>
       ) : (
         <div className={`absolute inset-0 ${bgThemeClass}`} />
+      )}
+      {data.settings.ambientMotion !== false && (
+        <div className="absolute inset-0 overflow-hidden pointer-events-none">
+          <div className="liquid-orb-1 absolute -top-24 -left-24 w-[460px] h-[460px] rounded-full blur-3xl opacity-85" />
+          <div className="liquid-orb-2 absolute top-1/4 -right-28 w-[420px] h-[420px] rounded-full blur-3xl opacity-80" />
+          <div className="liquid-orb-3 absolute -bottom-28 left-1/3 w-[440px] h-[440px] rounded-full blur-3xl opacity-75" />
+        </div>
       )}
       {data.settings.showTechGrid !== false && (
         <div className="absolute inset-0 tech-grid pointer-events-none" />
@@ -612,6 +678,21 @@ export default function App() {
               {activeGroup.name} · {MODE_META[activeGroup.collaborationMode].label}
             </span>
           </div>
+
+          <button
+            onClick={() =>
+              updateGroupById(activeGroup.id, (g) => ({ ...g, goldfishReview: !g.goldfishReview }))
+            }
+            title="🐠 金鱼独立审稿模式：开启后，接力互审或队长验收时将屏蔽冗长前文讨论，仅基于「原始需求 + 最终产物」无偏见独立审查！"
+            className={`no-drag flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-semibold border cursor-pointer shrink-0 transition ${
+              activeGroup.goldfishReview
+                ? 'bg-amber-400/20 border-amber-400/60 text-amber-200 shadow-[0_0_12px_rgba(251,191,36,0.22)]'
+                : 'bg-white/5 border-white/10 text-slate-400 hover:border-white/25 hover:text-slate-200'
+            }`}
+          >
+            <span>🐠</span>
+            <span>{activeGroup.goldfishReview ? '金鱼审稿：开' : '金鱼审稿'}</span>
+          </button>
 
           <button
             onClick={async () => {
@@ -655,8 +736,8 @@ export default function App() {
 
         {/* 三栏主体 */}
         <div className="flex-1 flex gap-2.5 min-h-0">
-          {/* 左栏：星轨群组导航 */}
-          <aside className={`${sidebarW} liquid-glass rounded-2xl p-3 flex flex-col gap-3 shrink-0 transition-all`}>
+          {/* 左栏：星轨群组导航（轻透退后景深） */}
+          <aside className={`${sidebarW} liquid-glass-sidebar rounded-2xl p-3 flex flex-col gap-3 shrink-0 transition-all`}>
             <button
               onClick={() => setShowCreateGroup(true)}
               className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl bg-cyan-400/15 border border-cyan-400/45 text-cyan-300 font-bold text-xs hover:bg-cyan-400/25 cursor-pointer transition"
@@ -673,7 +754,10 @@ export default function App() {
                 return (
                   <div
                     key={g.id}
-                    onClick={() => setActiveGroupId(g.id)}
+                    onClick={() => {
+                      setActiveGroupId(g.id);
+                      playSkinSound(data.settings.bgTheme, 'click', data.settings.soundEnabled);
+                    }}
                     onContextMenu={(e) => {
                       e.preventDefault();
                       setGroupMenu({ x: e.clientX, y: e.clientY, group: g });
@@ -821,7 +905,8 @@ export default function App() {
               );
               setIsOrchestrating(true);
               try {
-                await invokeSingleAgent(ag, activeGroup, '馆主请求你重新生成刚才的回复，请给出更优质的回答。');
+                const uName = data.settings.userName || '用户';
+                await invokeSingleAgent(ag, activeGroup, `${uName}请求你重新生成刚才的回复，请给出更优质的回答。`);
               } finally {
                 setIsOrchestrating(false);
               }
@@ -868,7 +953,7 @@ export default function App() {
               ) : (
                 <>
                   {/* 上：战术分工看板 */}
-                  <div className="liquid-glass rounded-2xl p-3.5 h-[36%] flex flex-col">
+                  <div className="liquid-glass-sidebar rounded-2xl p-3.5 h-[36%] flex flex-col">
                     <div className="flex items-center justify-between pb-2 border-b border-white/10">
                       <div className="flex items-center gap-2 text-xs font-bold">
                         <Network size={15} className="text-violet-400" />
@@ -900,7 +985,7 @@ export default function App() {
                   </div>
 
                   {/* 下：智能体核心控制舱 */}
-                  <div className="liquid-glass rounded-2xl p-3.5 flex-1 flex flex-col min-h-0">
+                  <div className="liquid-glass-sidebar rounded-2xl p-3.5 flex-1 flex flex-col min-h-0">
                     <div className="flex items-center justify-between pb-2 border-b border-white/10">
                       <div className="flex items-center gap-2 text-xs font-bold">
                         <Cpu size={15} className="text-cyan-400" />
@@ -983,7 +1068,8 @@ export default function App() {
                                 return (
                                   <button
                                     key={opt.value}
-                                    onClick={() =>
+                                    onClick={() => {
+                                      playThinkingSound(data.settings.bgTheme, opt.value, data.settings.soundEnabled);
                                       setData((prev) =>
                                         prev
                                           ? {
@@ -993,8 +1079,8 @@ export default function App() {
                                               ),
                                             }
                                           : prev
-                                      )
-                                    }
+                                      );
+                                    }}
                                     style={sel ? { borderColor: c, background: `${c}35` } : undefined}
                                     className={`py-1 rounded-lg text-[10.5px] border cursor-pointer transition ${
                                       sel ? 'text-white font-bold' : 'bg-white/5 border-transparent text-slate-400'
@@ -1120,6 +1206,8 @@ export default function App() {
       {editingAgent && (
         <AgentEditorModal
           existing={editingAgent === 'new' ? null : editingAgent}
+          bgTheme={data.settings.bgTheme}
+          soundEnabled={data.settings.soundEnabled}
           onClose={() => setEditingAgent(null)}
           onSave={(profile) => {
             setData((prev) => {
