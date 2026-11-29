@@ -734,6 +734,8 @@ export function SettingsModal({
     showTechGrid: true,
     layoutDensity: 'standard',
     maxToolRounds: 20,
+    orchestrateAutoRework: false,
+    orchestrateMaxReworkRounds: 3,
     githubRepo: GITHUB_REPO,
     mcpServers: [],
     skillDirs: ['~/.dsh/skills', '~/.gemini/config/skills', '~/.yijie_teaparty/skills', '~/.claude/skills'],
@@ -922,9 +924,9 @@ export function SettingsModal({
                 <div className="p-3.5 rounded-xl bg-black/25 border border-white/10 space-y-2.5">
                   <div className="flex items-center justify-between">
                     <div>
-                      <div className="text-xs font-semibold text-white">单轮最大工具调用步数</div>
+                      <div className="text-xs font-semibold text-white">{tr(lang, 'maxToolRoundsTitle')}</div>
                       <div className="text-[11px] text-slate-400 mt-0.5">
-                        默认 20 次；可改少或改多，填写 <span className="text-cyan-300 font-mono font-bold">0</span> 表示无上限（直到 AI 主动完成或手动点暂停）
+                        {tr(lang, 'maxToolRoundsDesc')}
                       </div>
                     </div>
                     <input
@@ -964,13 +966,91 @@ export function SettingsModal({
                     })}
                   </div>
                 </div>
+
+                <div className="p-3.5 rounded-xl bg-black/25 border border-white/10 space-y-2.5">
+                  <div>
+                    <div className="text-xs font-semibold text-white">{tr(lang, 'autoReworkTitle')}</div>
+                    <div className="text-[11px] text-slate-400 mt-0.5">
+                      {tr(lang, 'autoReworkDesc')}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      onClick={() => setForm({ ...form, orchestrateAutoRework: false })}
+                      className={`p-2.5 rounded-xl text-left border cursor-pointer transition ${
+                        !form.orchestrateAutoRework
+                          ? 'bg-cyan-400/20 border-cyan-400 text-white'
+                          : 'bg-white/5 border-white/10 text-slate-300 hover:border-white/25'
+                      }`}
+                    >
+                      <div className="text-xs font-bold">{tr(lang, 'reworkManual')}</div>
+                      <div className="text-[10.5px] text-slate-400 mt-0.5">{tr(lang, 'reworkManualDesc')}</div>
+                    </button>
+                    <button
+                      onClick={() => setForm({ ...form, orchestrateAutoRework: true })}
+                      className={`p-2.5 rounded-xl text-left border cursor-pointer transition ${
+                        form.orchestrateAutoRework
+                          ? 'bg-emerald-400/20 border-emerald-400 text-white'
+                          : 'bg-white/5 border-white/10 text-slate-300 hover:border-white/25'
+                      }`}
+                    >
+                      <div className="text-xs font-bold">{tr(lang, 'reworkAuto')}</div>
+                      <div className="text-[10.5px] text-slate-400 mt-0.5">{tr(lang, 'reworkAutoDesc')}</div>
+                    </button>
+                  </div>
+                  {form.orchestrateAutoRework && (
+                    <div className="pt-2 border-t border-white/10 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <div className="text-xs font-semibold text-emerald-300">{tr(lang, 'reworkMaxTitle')}</div>
+                          <div className="text-[10.5px] text-slate-400">{tr(lang, 'reworkMaxDesc')}</div>
+                        </div>
+                        <input
+                          type="number"
+                          min={0}
+                          max={99}
+                          value={form.orchestrateMaxReworkRounds ?? 3}
+                          onChange={(e) => {
+                            const v = parseInt(e.target.value, 10);
+                            setForm({ ...form, orchestrateMaxReworkRounds: Number.isNaN(v) || v < 0 ? 0 : v });
+                          }}
+                          className="w-20 px-2.5 py-1 rounded-lg bg-black/45 border border-white/15 focus:border-emerald-400 text-xs font-mono text-emerald-200 text-center outline-none shrink-0"
+                        />
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {[
+                          { v: 2, label: '2 轮' },
+                          { v: 3, label: '3 轮（默认）' },
+                          { v: 5, label: '5 轮' },
+                          { v: 10, label: '10 轮' },
+                          { v: 0, label: '0（无限）' },
+                        ].map((opt) => {
+                          const active = (form.orchestrateMaxReworkRounds ?? 3) === opt.v;
+                          return (
+                            <button
+                              key={opt.v}
+                              onClick={() => setForm({ ...form, orchestrateMaxReworkRounds: opt.v })}
+                              className={`px-2.5 py-1 rounded-lg text-[11px] border cursor-pointer transition ${
+                                active
+                                  ? 'bg-emerald-400/20 border-emerald-400 text-white font-bold'
+                                  : 'bg-white/5 border-white/10 text-slate-300 hover:border-white/30'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
               </>
             )}
 
             {tab === 'appearance' && (
               <>
                 <div>
-                  <div className="text-xs text-slate-400 mb-2">沉浸式液态皮肤（背景 × 材质 × 专属音效联动）</div>
+                  <div className="text-xs text-slate-400 mb-2">{tr(lang, 'bgThemeLabel')}</div>
                   <div className="grid grid-cols-3 gap-2">
                     {bgThemes.map((bt) => {
                       const sel = (form.bgTheme || 'aurora') === bt.id && !form.customBgPath;
@@ -1002,7 +1082,7 @@ export function SettingsModal({
                   <div className="min-w-0">
                     <div className="text-xs font-semibold text-white">{tr(lang, 'customBgLabel')}</div>
                     <div className="text-[11px] text-slate-400 truncate mt-0.5">
-                      {form.customBgPath || '未设置自定义壁纸'}
+                      {form.customBgPath || tr(lang, 'noCustomBg')}
                     </div>
                   </div>
                   <div className="flex gap-2 shrink-0">
@@ -1053,7 +1133,7 @@ export function SettingsModal({
                     />
                   </label>
                   <label className="flex items-center justify-between p-3 rounded-xl bg-black/25 border border-white/10 cursor-pointer">
-                    <span className="text-xs text-slate-200">动态流体光晕背景</span>
+                    <span className="text-xs text-slate-200">{tr(lang, 'ambientMotionLabel')}</span>
                     <input
                       type="checkbox"
                       checked={form.ambientMotion !== false}
@@ -1072,15 +1152,15 @@ export function SettingsModal({
                       className="accent-cyan-400 w-4 h-4"
                     />
                     <div>
-                      <div className="text-xs text-slate-200 font-semibold">皮肤专属交互音效</div>
-                      <div className="text-[10.5px] text-slate-400">发消息、AI 回复完成、技能调用与切换皮肤时播放对应乐器音效</div>
+                      <div className="text-xs text-slate-200 font-semibold">{tr(lang, 'soundEnabledTitle')}</div>
+                      <div className="text-[10.5px] text-slate-400">{tr(lang, 'soundEnabledDesc')}</div>
                     </div>
                   </label>
                   <button
                     onClick={() => playSkinSound(form.bgTheme || 'aurora', 'themeSwitch', true)}
                     className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-400/15 border border-cyan-400/40 text-cyan-200 text-[11px] hover:bg-cyan-400/25 cursor-pointer shrink-0"
                   >
-                    <Volume2 size={13} /> 试听音效
+                    <Volume2 size={13} /> {tr(lang, 'testSoundBtn')}
                   </button>
                 </div>
 

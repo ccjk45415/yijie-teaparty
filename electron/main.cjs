@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, clipboard } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, Menu } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -48,6 +48,24 @@ function createWindow() {
   } else {
     mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
   }
+
+  mainWindow.webContents.on('context-menu', (_ev, params) => {
+    if (params.isEditable) {
+      Menu.buildFromTemplate([
+        { label: '撤销', role: 'undo' },
+        { type: 'separator' },
+        { label: '剪切', role: 'cut', enabled: Boolean(params.selectionText) },
+        { label: '复制', role: 'copy', enabled: Boolean(params.selectionText) },
+        { label: '粘贴', role: 'paste' },
+        { type: 'separator' },
+        { label: '全选', role: 'selectAll' },
+      ]).popup({ window: mainWindow });
+    } else if (params.selectionText && params.selectionText.trim()) {
+      Menu.buildFromTemplate([
+        { label: '复制选中文字', role: 'copy' },
+      ]).popup({ window: mainWindow });
+    }
+  });
 
   mainWindow.on('maximize', () => {
     if (mainWindow && !mainWindow.isDestroyed()) {

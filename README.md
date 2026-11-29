@@ -2,7 +2,7 @@
 
 > 液态玻璃 × 赛博科技感的多智能体桌面协作客户端（Electron + React + TypeScript + Tailwind CSS）
 
-[![Version](https://img.shields.io/badge/version-v2.3.0-00f0ff?style=flat-square)](https://github.com/ccjk45415/yijie-teaparty/releases/latest)
+[![Version](https://img.shields.io/badge/version-v2.3.1-00f0ff?style=flat-square)](https://github.com/ccjk45415/yijie-teaparty/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-a855f7?style=flat-square)](https://github.com/ccjk45415/yijie-teaparty/releases/latest)
 [![License](https://img.shields.io/badge/license-MIT-10f5a0?style=flat-square)](./LICENSE)
 

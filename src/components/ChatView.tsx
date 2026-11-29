@@ -208,7 +208,7 @@ export function ChatView({
   const [input, setInput] = useState('');
   const [pendingAttachments, setPendingAttachments] = useState<string[]>([]);
   const [replyTarget, setReplyTarget] = useState<ChatMessage | null>(null);
-  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; msg: ChatMessage } | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; msg: ChatMessage; selectedText?: string } | null>(null);
   const [fileCtxMenu, setFileCtxMenu] = useState<{ x: number; y: number; filePath: string } | null>(null);
   const [memberCtxMenu, setMemberCtxMenu] = useState<{ x: number; y: number; agent: AgentProfile } | null>(null);
   const [lightboxImg, setLightboxImg] = useState<string | null>(null);
@@ -216,6 +216,8 @@ export function ChatView({
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
   const [expandedActivity, setExpandedActivity] = useState<Record<string, boolean>>({});
   const [nowTick, setNowTick] = useState(() => Date.now());
+  const [showJumpBottom, setShowJumpBottom] = useState(false);
+  const autoStickBottomRef = useRef(true);
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
@@ -226,11 +228,39 @@ export function ChatView({
     return () => clearInterval(timer);
   }, [hasStreaming]);
 
+  // 切换群组时默认滚到最底；流式输出时仅当用户本来就在底部才自动跟随，绝不强行打断向上翻阅
   useEffect(() => {
+    autoStickBottomRef.current = true;
+    setShowJumpBottom(false);
     if (scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
+  }, [group.id]);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    if (autoStickBottomRef.current) {
+      el.scrollTop = el.scrollHeight;
+    }
   }, [messages.length, messages[messages.length - 1]?.content?.length]);
+
+  const handleMessagesScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const nearBottom = distFromBottom <= 80;
+    autoStickBottomRef.current = nearBottom;
+    setShowJumpBottom(!nearBottom);
+  };
+
+  const jumpToBottom = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    autoStickBottomRef.current = true;
+    setShowJumpBottom(false);
+    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+  };
 
   useEffect(() => {
     const close = () => {
@@ -325,7 +355,7 @@ export function ChatView({
           onClick={onInviteClick}
           className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-cyan-400/35 text-cyan-300 text-xs hover:bg-cyan-400/15 cursor-pointer shrink-0"
         >
-          <UserPlus size={14} /> 邀请 AI
+          <UserPlus size={14} /> {tr(language, 'inviteAi')}
         </button>
         <button
           onClick={onClearMessages}
@@ -365,8 +395,13 @@ export function ChatView({
         </div>
       )}
 
-      {/* 消息主画布 */}
-      <div ref={scrollRef} className="flex-1 overflow-y-auto px-2 py-1 space-y-3.5">
+      {/* 消息主画布（智能吸底：流式输出时不强行拉回底部） */}
+      <div className="flex-1 min-h-0 relative">
+        <div
+          ref={scrollRef}
+          onScroll={handleMessagesScroll}
+          className="h-full overflow-y-auto px-2 py-1 space-y-3.5"
+        >
         {messages.map((msg) => {
           if (msg.senderType === 'system') {
             return (
@@ -438,7 +473,8 @@ export function ChatView({
                       return;
                     }
                     setFileCtxMenu(null);
-                    setCtxMenu({ x: e.clientX, y: e.clientY, msg });
+                    const selectedText = window.getSelection()?.toString() || '';
+                    setCtxMenu({ x: e.clientX, y: e.clientY, msg, selectedText });
                   }}
                   style={{
                     borderColor: msg.isError ? '#ff4d6d88' : `${accent}${msg.isStreaming ? 'aa' : '42'}`,
@@ -677,13 +713,13 @@ export function ChatView({
                               onClick={() => window.teaparty.openPath(fp)}
                               className="flex items-center gap-1 px-2 py-0.5 rounded-md bg-cyan-400/20 text-cyan-200 hover:bg-cyan-400/35 text-[11px] cursor-pointer"
                             >
-                              <Globe size={11} /> 打开
+                              <Globe size={11} /> {tr(language, 'btnOpen')}
                             </button>
                             <button
                               onClick={() => window.teaparty.revealInFolder(fp)}
                               className="flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-400/20 text-emerald-200 hover:bg-emerald-400/35 text-[11px] cursor-pointer"
                             >
-                              <FolderOpen size={11} /> 目录
+                              <FolderOpen size={11} /> {tr(language, 'btnFolder')}
                             </button>
                           </div>
                         );
@@ -695,6 +731,16 @@ export function ChatView({
             </div>
           );
         })}
+        </div>
+        {showJumpBottom && (
+          <button
+            onClick={jumpToBottom}
+            className="absolute bottom-3 right-4 z-20 flex items-center gap-1.5 px-3 py-1.5 rounded-full liquid-glass text-xs font-semibold text-cyan-300 hover:brightness-110 cursor-pointer shadow-lg transition"
+          >
+            <ChevronDown size={14} />
+            <span>{tr(language, 'backToBottom')}</span>
+          </button>
+        )}
       </div>
 
       {/* 底部悬浮液态玻璃输入舱 */}
@@ -806,7 +852,7 @@ export function ChatView({
               }
             }}
             rows={2}
-            placeholder="向《异界茶话会》发出指令或聊聊想法…（支持拖拽文件、Ctrl+V 贴截图，Enter 发送）"
+            placeholder={tr(language, 'inputPlaceholder')}
             className="flex-1 bg-transparent resize-none outline-none text-sm text-white placeholder:text-slate-500 leading-relaxed"
           />
           {isOrchestrating ? (
@@ -814,25 +860,37 @@ export function ChatView({
               onClick={onStopAll}
               className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-rose-500 text-white text-xs font-bold cursor-pointer hover:bg-rose-400"
             >
-              <StopCircle size={15} /> 暂停
+              <StopCircle size={15} /> {tr(language, 'pause')}
             </button>
           ) : (
             <button
               onClick={handleSubmit}
               className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-gradient-to-r from-cyan-400 to-violet-500 text-slate-950 text-xs font-bold cursor-pointer hover:opacity-90 shadow-lg shadow-cyan-500/25"
             >
-              <Send size={14} /> 发送
+              <Send size={14} /> {tr(language, 'send')}
             </button>
           )}
         </div>
       </div>
 
-      {/* 普通消息右键菜单（不混入文件操作，干净纯粹） */}
+      {/* 普通消息右键菜单（支持精准复制选中文字 + 消息快捷操作） */}
       {ctxMenu && (
         <div
-          style={{ left: Math.min(ctxMenu.x, window.innerWidth - 210), top: Math.min(ctxMenu.y, window.innerHeight - 230) }}
+          style={{ left: Math.min(ctxMenu.x, window.innerWidth - 210), top: Math.min(ctxMenu.y, window.innerHeight - 270) }}
           className="fixed z-50 liquid-glass rounded-xl p-1.5 w-44 space-y-0.5 text-xs"
         >
+          {ctxMenu.selectedText && ctxMenu.selectedText.trim() && (
+            <>
+              <button
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => navigator.clipboard.writeText(ctxMenu.selectedText!)}
+                className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-cyan-400/15 hover:bg-cyan-400/25 text-cyan-300 font-semibold cursor-pointer"
+              >
+                <Copy size={14} /> {tr(language, 'copySelected')}
+              </button>
+              <div className="my-1 border-t border-white/10" />
+            </>
+          )}
           <button
             onClick={() => {
               setReplyTarget(ctxMenu.msg);
@@ -846,7 +904,8 @@ export function ChatView({
             onClick={() => navigator.clipboard.writeText(ctxMenu.msg.content)}
             className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-white/10 cursor-pointer"
           >
-            <Copy size={14} className="text-slate-300" /> {tr(language, 'ctxCopy')}
+            <Copy size={14} className="text-slate-300" />{' '}
+            {ctxMenu.selectedText && ctxMenu.selectedText.trim() ? tr(language, 'copyFullMsg') : tr(language, 'ctxCopy')}
           </button>
           {ctxMenu.msg.senderType === 'agent' && (
             <button

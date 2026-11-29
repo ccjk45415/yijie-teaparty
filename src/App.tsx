@@ -36,7 +36,7 @@ import {
   THINKING_OPTIONS,
   UpdateCheckResult,
 } from './types';
-import { tr } from './i18n';
+import { tr, trMode, trThink } from './i18n';
 import { playSkinSound, playThinkingSound } from './soundEngine';
 import { ChatView } from './components/ChatView';
 import {
@@ -386,14 +386,38 @@ export default function App() {
       settings: latestSnap.settings,
       goldfishReview,
     });
-    // 同步把本轮完整回复写入 dataRef，确保多 AI 连续接力时下位队友能立即看到完整内容
+    // 兜底同步结束状态（防止 invoke 返回比 IPC 'done' 事件快一瞬间导致 isStreaming / 计时器卡住）
+    setData((prev) => {
+      if (!prev) return prev;
+      const list = prev.messagesByGroup[group.id] || [];
+      const nextList = list.map((m) =>
+        m.id === msgId
+          ? {
+              ...m,
+              isStreaming: false,
+              liveStatus: '',
+              durationSec:
+                m.durationSec ?? (m.startedAt ? Math.max(1, Math.round((Date.now() - m.startedAt) / 1000)) : undefined),
+              content: m.content || reply || (cancelledRef.current ? '⏹️ 已手动中断本次生成。' : '（已完成操作）'),
+            }
+          : m
+      );
+      const nextAgents = prev.agents.map((a) =>
+        a.id === latestAgent.id ? { ...a, isBusy: false, statusText: '待命中' } : a
+      );
+      return {
+        ...prev,
+        agents: nextAgents,
+        messagesByGroup: { ...prev.messagesByGroup, [group.id]: nextList },
+      };
+    });
     if (dataRef.current && reply) {
       const list = dataRef.current.messagesByGroup[group.id] || [];
       dataRef.current = {
         ...dataRef.current,
         messagesByGroup: {
           ...dataRef.current.messagesByGroup,
-          [group.id]: list.map((m) => (m.id === msgId ? { ...m, content: reply, isStreaming: false } : m)),
+          [group.id]: list.map((m) => (m.id === msgId ? { ...m, content: reply, isStreaming: false, liveStatus: '' } : m)),
         },
       };
     }
@@ -496,15 +520,15 @@ export default function App() {
         const leader = members.find((m) => m.id === group.leaderAgentId) || members[0];
         const teammates = members.filter((m) => m.id !== leader.id);
         const roster = teammates.map((t) => `- @${t.name}（${t.roleTitle}）`).join('\n');
-        const leaderReply = await invokeSingleAgent(
-          leader,
-          group,
-          `你是本群【主控队长】。请分析${userName}的需求：如需分工，请按行用 [TASK:@队友名] 任务内容 分配给：\n${roster}`
-        );
-        if (!cancelledRef.current && teammates.length) {
-          const assigned: { ag: AgentProfile; taskId: string; title: string }[] = [];
+        const autoRework = Boolean(data.settings.orchestrateAutoRework);
+        const rawMaxRework = Number(data.settings.orchestrateMaxReworkRounds ?? 3);
+        const unlimitedRework = Number.isFinite(rawMaxRework) && rawMaxRework === 0;
+        const maxRework = Number.isFinite(rawMaxRework) && rawMaxRework > 0 ? Math.floor(rawMaxRework) : 3;
+
+        const parseAssigned = (text: string) => {
+          const list: { ag: AgentProfile; taskId: string; title: string }[] = [];
           const re = /\[TASK:@([^\]]+)\]\s*(.+)/g;
-          for (const m of leaderReply.matchAll(re)) {
+          for (const m of text.matchAll(re)) {
             const target = m[1].trim().toLowerCase();
             const title = m[2].trim();
             const mate = teammates.find(
@@ -512,7 +536,7 @@ export default function App() {
             );
             if (mate && title) {
               const tid = crypto.randomUUID();
-              assigned.push({ ag: mate, taskId: tid, title });
+              list.push({ ag: mate, taskId: tid, title });
               upsertTask(group.id, {
                 id: tid,
                 title,
@@ -522,10 +546,10 @@ export default function App() {
               });
             }
           }
-          if (!assigned.length) {
-            for (const mate of extractMentioned(leaderReply, teammates)) {
+          if (!list.length) {
+            for (const mate of extractMentioned(text, teammates)) {
               const tid = crypto.randomUUID();
-              assigned.push({ ag: mate, taskId: tid, title: `响应队长 ${leader.name} 的协同任务` });
+              list.push({ ag: mate, taskId: tid, title: `响应队长 ${leader.name} 的协同任务` });
               upsertTask(group.id, {
                 id: tid,
                 title: `响应队长 ${leader.name} 的协同任务`,
@@ -535,6 +559,20 @@ export default function App() {
               });
             }
           }
+          return list;
+        };
+
+        let leaderReply = await invokeSingleAgent(
+          leader,
+          group,
+          `你是本群【主控队长】。请分析${userName}的需求：如需分工，请按行用 [TASK:@队友名] 任务内容 分配给：\n${roster}`
+        );
+
+        let reworkRound = 0;
+        while (!cancelledRef.current && teammates.length) {
+          const assigned = parseAssigned(leaderReply);
+          if (!assigned.length) break;
+
           for (const item of assigned) {
             if (cancelledRef.current) break;
             upsertTask(group.id, {
@@ -557,12 +595,54 @@ export default function App() {
               status: cancelledRef.current ? 'blocked' : 'done',
             });
           }
-          if (!cancelledRef.current && assigned.length) {
-            await invokeSingleAgent(
+
+          if (cancelledRef.current) break;
+          const reviewReply = await invokeSingleAgent(
+            leader,
+            group,
+            autoRework
+              ? `队友已全部汇报完成，请你作为队长验收并总结交付给${userName}。若验收发现严重 Bug 需返工，请明确写出「需返工」并附上修复与复测任务（[TASK:@队友名] 任务内容）；若已达标请明确写出「验收通过」。`
+              : `队友已全部汇报完成，请你作为队长验收并做最终总结交付给${userName}。`,
+            Boolean(group.goldfishReview)
+          );
+
+          if (!autoRework || cancelledRef.current) break;
+          const hasExplicitTasks = /\[TASK:@[^\]]+\]/.test(reviewReply);
+          const saysRework = /需返工|打回|暂不交付|未通过/.test(reviewReply) && !/验收通过|已通过验收/.test(reviewReply);
+          if (!hasExplicitTasks && !saysRework) break;
+
+          reworkRound++;
+          if (!unlimitedRework && reworkRound > maxRework) {
+            appendMessage(group.id, {
+              id: crypto.randomUUID(),
+              groupId: group.id,
+              senderType: 'system',
+              senderId: 'system',
+              senderName: '茶话会中枢',
+              content: `⏹️ 已达到自动返工防循环上限（${maxRework} 轮），流程已暂停等待${userName}指示。`,
+              timestamp: new Date().toISOString(),
+            });
+            break;
+          }
+
+          appendMessage(group.id, {
+            id: crypto.randomUUID(),
+            groupId: group.id,
+            senderType: 'system',
+            senderId: 'system',
+            senderName: '茶话会中枢',
+            content: `🔄 队长验收判定需返工，自动进入第 ${reworkRound}${unlimitedRework ? '' : `/${maxRework}`} 轮修复与复测闭环…`,
+            timestamp: new Date().toISOString(),
+          });
+
+          if (hasExplicitTasks) {
+            leaderReply = reviewReply;
+          } else {
+            // 队长只说了需返工但没直接分派 [TASK]，让队长立即动手修复并指派队友复测
+            leaderReply = await invokeSingleAgent(
               leader,
               group,
-              `队友已全部汇报完成，请你作为队长验收并做最终总结交付给${userName}。`,
-              Boolean(group.goldfishReview)
+              `【全自动返工第 ${reworkRound} 轮】请立即动手落实你刚才列出的修复项，改完后务必用 [TASK:@队友名] 派发复测任务给：\n${roster}`
             );
           }
         }
@@ -675,7 +755,7 @@ export default function App() {
           >
             <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse" />
             <span>
-              {activeGroup.name} · {MODE_META[activeGroup.collaborationMode].label}
+              {activeGroup.name} · {trMode(lang, activeGroup.collaborationMode)}
             </span>
           </div>
 
@@ -683,7 +763,7 @@ export default function App() {
             onClick={() =>
               updateGroupById(activeGroup.id, (g) => ({ ...g, goldfishReview: !g.goldfishReview }))
             }
-            title="🐠 金鱼独立审稿模式：开启后，接力互审或队长验收时将屏蔽冗长前文讨论，仅基于「原始需求 + 最终产物」无偏见独立审查！"
+            title={tr(lang, 'goldfishTip')}
             className={`no-drag flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-semibold border cursor-pointer shrink-0 transition ${
               activeGroup.goldfishReview
                 ? 'bg-amber-400/20 border-amber-400/60 text-amber-200 shadow-[0_0_12px_rgba(251,191,36,0.22)]'
@@ -691,7 +771,7 @@ export default function App() {
             }`}
           >
             <span>🐠</span>
-            <span>{activeGroup.goldfishReview ? '金鱼审稿：开' : '金鱼审稿'}</span>
+            <span>{activeGroup.goldfishReview ? tr(lang, 'goldfishOn') : tr(lang, 'goldfishOff')}</span>
           </button>
 
           <button
@@ -702,7 +782,7 @@ export default function App() {
             className="no-drag flex-1 min-w-0 flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white/5 border border-white/10 hover:border-cyan-400/40 text-xs text-slate-300 cursor-pointer"
           >
             <FolderOpen size={14} className="text-emerald-400 shrink-0" />
-            <span className="truncate">{activeGroup.workspacePath || '点击绑定工作区目录'}</span>
+            <span className="truncate">{activeGroup.workspacePath || tr(lang, 'bindWorkspace')}</span>
           </button>
 
           <div className="no-drag flex items-center gap-1 shrink-0">
@@ -775,7 +855,7 @@ export default function App() {
                           <LocalAvatar key={m.id} agent={m} size={22} />
                         ))}
                       </div>
-                      <span className="text-[10.5px] text-slate-400">{MODE_META[g.collaborationMode].label}</span>
+                      <span className="text-[10.5px] text-slate-400">{trMode(lang, g.collaborationMode)}</span>
                     </div>
                   </div>
                 );
@@ -787,7 +867,7 @@ export default function App() {
                 onClick={() => setEditingAgent('new')}
                 className="flex-1 flex items-center justify-center gap-1.5 py-2 rounded-xl border border-violet-400/40 text-violet-300 text-xs hover:bg-violet-400/15 cursor-pointer"
               >
-                <Sparkles size={14} /> 召唤 AI
+                <Sparkles size={14} /> {tr(lang, 'summonAi')}
               </button>
               <button
                 onClick={() => setShowSettings(true)}
@@ -925,7 +1005,7 @@ export default function App() {
                   <div className="flex items-center justify-between border-b border-white/10 pb-2">
                     <div className="flex items-center gap-2 text-xs font-bold text-cyan-300 truncate">
                       <Globe size={15} />
-                      <span className="truncate">实时预览：{previewFilePath.split(/[\\/]/).pop()}</span>
+                      <span className="truncate">{tr(lang, 'livePreviewTitle')}：{previewFilePath.split(/[\\/]/).pop()}</span>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
                       <button
@@ -957,18 +1037,16 @@ export default function App() {
                     <div className="flex items-center justify-between pb-2 border-b border-white/10">
                       <div className="flex items-center gap-2 text-xs font-bold">
                         <Network size={15} className="text-violet-400" />
-                        <span>战术分工看板</span>
+                        <span>{tr(lang, 'taskBoard')}</span>
                       </div>
                       <span className="text-[11px] px-2 py-0.5 rounded-full bg-violet-500/20 text-violet-300">
-                        {activeTasks.length} 项
+                        {activeTasks.length} {tr(lang, 'itemsCount')}
                       </span>
                     </div>
                     <div className="flex-1 overflow-y-auto pt-2 space-y-2">
                       {activeTasks.length === 0 ? (
-                        <div className="h-full flex items-center justify-center text-center text-xs text-slate-500 leading-relaxed">
-                          右键群组切换为【主控分工】并抛出任务，
-                          <br />
-                          队长会自动拆解并在此同步实时进度。
+                        <div className="h-full flex items-center justify-center text-center text-xs text-slate-500 leading-relaxed whitespace-pre-line">
+                          {tr(lang, 'taskEmpty')}
                         </div>
                       ) : (
                         activeTasks.map((t) => (
@@ -989,7 +1067,7 @@ export default function App() {
                     <div className="flex items-center justify-between pb-2 border-b border-white/10">
                       <div className="flex items-center gap-2 text-xs font-bold">
                         <Cpu size={15} className="text-cyan-400" />
-                        <span>智能体核心控制舱</span>
+                        <span>{tr(lang, 'agentControl')}</span>
                       </div>
                       <button
                         onClick={() => setEditingAgent('new')}
@@ -1028,7 +1106,7 @@ export default function App() {
                                   />
                                 </div>
                                 <div className="text-[10.5px] text-slate-400 truncate">
-                                  {ENGINE_META[a.engineType].shortTag} · {a.isBusy ? (a.statusText || '工作中') : '待命中'}
+                                  {ENGINE_META[a.engineType].shortTag} · {a.isBusy ? (a.statusText || tr(lang, 'statusWorking')) : tr(lang, 'statusIdle')}
                                 </div>
                               </div>
                               <button
@@ -1086,7 +1164,7 @@ export default function App() {
                                       sel ? 'text-white font-bold' : 'bg-white/5 border-transparent text-slate-400'
                                     }`}
                                   >
-                                    {opt.label}
+                                    {trThink(lang, opt.value)}
                                   </button>
                                 );
                               })}
@@ -1109,7 +1187,7 @@ export default function App() {
           style={{ left: groupMenu.x, top: Math.min(groupMenu.y, window.innerHeight - 310) }}
           className="fixed z-50 liquid-glass rounded-xl p-1.5 w-48 text-xs space-y-0.5"
         >
-          <div className="px-2.5 py-1 text-[10.5px] font-bold text-slate-400">切换本群模式</div>
+          <div className="px-2.5 py-1 text-[10.5px] font-bold text-slate-400">{tr(lang, 'switchModeHeader')}</div>
           {(Object.keys(MODE_META) as CollaborationMode[]).map((m) => {
             const on = groupMenu.group.collaborationMode === m;
             return (
@@ -1121,7 +1199,7 @@ export default function App() {
                 }`}
               >
                 {on ? <CheckCircle2 size={14} /> : <Circle size={14} className="text-slate-500" />}
-                <span>{MODE_META[m].label}</span>
+                <span>{trMode(lang, m)}</span>
               </button>
             );
           })}
@@ -1133,7 +1211,7 @@ export default function App() {
             }}
             className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-white/10 cursor-pointer"
           >
-            <Edit3 size={14} className="text-cyan-300" /> 重命名群组
+            <Edit3 size={14} className="text-cyan-300" /> {tr(lang, 'renameGroup')}
           </button>
           <button
             onClick={() => {
@@ -1142,7 +1220,7 @@ export default function App() {
             }}
             className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-white/10 cursor-pointer"
           >
-            <UserPlus size={14} className="text-violet-300" /> 邀请 / 管理 AI
+            <UserPlus size={14} className="text-violet-300" /> {tr(lang, 'manageMembers')}
           </button>
           <div className="my-1 border-t border-white/10" />
           <button
