@@ -24,6 +24,9 @@ contextBridge.exposeInMainWorld('teaparty', {
   openPath: (target) => ipcRenderer.invoke('shell:openPath', target),
   revealInFolder: (target) => ipcRenderer.invoke('shell:reveal', target),
   readLocalImageDataUrl: (filePath) => ipcRenderer.invoke('fs:readImageDataUrl', filePath),
+  readTextPreview: (filePath) => ipcRenderer.invoke('fs:readTextPreview', filePath),
+  exportMarkdown: (defaultName, content) => ipcRenderer.invoke('fs:exportMarkdown', { defaultName, content }),
+  sendNotification: (title, body) => ipcRenderer.invoke('app:notify', { title, body }),
 
   // OpenCode GO / OpenAI 兼容 API 拉取模型列表 & 检查更新
   fetchApiModels: (baseUrl, apiKey) => ipcRenderer.invoke('api:fetchModels', { baseUrl, apiKey }),
@@ -35,6 +38,10 @@ contextBridge.exposeInMainWorld('teaparty', {
   getMcpStatuses: (servers) => ipcRenderer.invoke('mcp:statuses', servers),
   scanLocalSkills: (dirs) => ipcRenderer.invoke('skills:scan', dirs),
   listDshProfiles: () => ipcRenderer.invoke('dsh:listProfiles'),
+  checkEnginesStatus: (settings) => ipcRenderer.invoke('auth:checkEngines', settings),
+  installEngine: (engine) => ipcRenderer.invoke('auth:installEngine', engine),
+  loginEngine: (engine, settings) => ipcRenderer.invoke('auth:loginEngine', { engine, settings }),
+  getAgentQuota: (agent, settings) => ipcRenderer.invoke('agent:getQuota', { agent, settings }),
 
   // 运行单个智能体（流式事件通过 onAgentEvent 推送）
   runAgentTurn: (payload) => ipcRenderer.invoke('agent:runTurn', payload),

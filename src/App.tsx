@@ -39,12 +39,15 @@ import {
 import { tr, trMode, trThink } from './i18n';
 import { playSkinSound, playThinkingSound } from './soundEngine';
 import { ChatView } from './components/ChatView';
+import { FilePreviewPane } from './components/FilePreviewPane';
 import {
   AgentEditorModal,
+  AgentProfileModal,
   CloseChoiceModal,
   CreateGroupModal,
   InviteMembersModal,
   LocalAvatar,
+  OnboardingModal,
   SettingsModal,
   UpdateAvailableModal,
 } from './components/Modals';
@@ -59,9 +62,12 @@ export default function App() {
 
   // 弹窗状态
   const [editingAgent, setEditingAgent] = useState<AgentProfile | 'new' | null>(null);
+  const [viewingProfileAgent, setViewingProfileAgent] = useState<AgentProfile | null>(null);
   const [showCreateGroup, setShowCreateGroup] = useState(false);
   const [showInvite, setShowInvite] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [settingsInitTab, setSettingsInitTab] = useState<'general' | 'workflow' | 'accounts' | 'appearance' | 'plugins' | 'about'>('general');
+  const [showOnboarding, setShowOnboarding] = useState(false);
   const [showCloseChoice, setShowCloseChoice] = useState(false);
   const [groupMenu, setGroupMenu] = useState<{ x: number; y: number; group: ChatGroup } | null>(null);
   const [renameTarget, setRenameTarget] = useState<ChatGroup | null>(null);
@@ -82,6 +88,10 @@ export default function App() {
   const dataRef = useRef<AppStateData | null>(null);
   dataRef.current = data;
   const cancelledRef = useRef(false);
+  const isOrchestratingRef = useRef(false);
+  const queuedTurnsRef = useRef<
+    { effective: string; groupId: string; replyTo?: ChatMessage | null; snippet: string | null }[]
+  >([]);
   const activeTurnMsgMap = useRef<Record<string, { groupId: string; msgId: string; agentId: string }>>({});
 
   // 初始化加载存档（自动无缝迁移旧版 Flutter 存档）并每天自动检查一次更新
@@ -101,13 +111,16 @@ export default function App() {
 
     let dailyTimer: ReturnType<typeof setInterval> | null = null;
     window.teaparty.loadState().then((loaded) => {
-      const snap = loaded && loaded.agents?.length && loaded.groups?.length ? loaded : createSeedState();
+      const snap = loaded && loaded.groups?.length ? loaded : createSeedState();
       // 如果旧存档里还是默认占位仓库，自动同步为最新配置的开源仓库
       if (!snap.settings.githubRepo || snap.settings.githubRepo === 'yijie-teaparty/yijie-teaparty') {
         snap.settings.githubRepo = GITHUB_REPO;
       }
       setData(snap);
       setActiveGroupId(snap.groups[0].id);
+      if (!snap.settings.onboardingDone && snap.agents.length === 0) {
+        setShowOnboarding(true);
+      }
 
       const repo = snap.settings.githubRepo || GITHUB_REPO;
       const lastAt = snap.settings.lastUpdateCheckAt || 0;
@@ -159,6 +172,10 @@ export default function App() {
 
       if (ev.type === 'approval_request' && ev.approval) {
         setPendingApprovals((prev) => [...prev, ev.approval]);
+        window.teaparty.sendNotification?.(
+          `⚠️ ${ev.approval.agentName} 请求操作审批`,
+          ev.approval.summary || '请切回《异界茶话会》批准或拒绝该操作'
+        );
         return;
       }
 
@@ -425,37 +442,126 @@ export default function App() {
     return reply || '';
   };
 
-  const handleSend = async (rawText: string, attachments: string[], replyTo?: ChatMessage | null) => {
-    const text = rawText.trim();
-    const effective = text || `请查看我发送的 ${attachments.length} 个附件。`;
-    const group = activeGroup;
-    const members = activeMembers;
-    if (!members.length) return;
+  const compactGroupMemory = (groupId: string, autoTrigger = false) => {
+    const snap = dataRef.current;
+    if (!snap) return;
+    const list = snap.messagesByGroup[groupId] || [];
+    const nonSys = list.filter((m) => m.senderType !== 'system');
+    if (nonSys.length <= 10) {
+      if (!autoTrigger) {
+        appendMessage(groupId, {
+          id: crypto.randomUUID(),
+          groupId,
+          senderType: 'system',
+          senderId: 'system',
+          senderName: '茶话会中枢',
+          content: 'ℹ️ 当前群聊消息较少（不足 10 条），暂无需压缩记忆。',
+          timestamp: new Date().toISOString(),
+        });
+      }
+      return;
+    }
 
-    const snippet = replyTo
-      ? replyTo.content.replace(/\n/g, ' ').slice(0, 60)
-      : null;
+    const keepCount = 10;
+    const toArchive = nonSys.slice(0, nonSys.length - keepCount);
+    const kept = nonSys.slice(-keepCount);
+    const oldSummary = snap.groups.find((g) => g.id === groupId)?.memorySummary || '';
 
-    const userName = data.settings.userName || '用户';
-    appendMessage(group.id, {
-      id: crypto.randomUUID(),
-      groupId: group.id,
-      senderType: 'user',
-      senderId: 'user',
-      senderName: userName,
-      content: effective,
-      attachmentPaths: attachments,
-      replyToSender: replyTo?.senderName || null,
-      replyToSnippet: snippet,
-      timestamp: new Date().toISOString(),
+    const digestLines = toArchive.map((m) => {
+      const clean = String(m.content || '')
+        .replace(/```[\s\S]*?```/g, '[代码块]')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 160);
+      return `- [${m.senderName}]: ${clean}`;
     });
-    playSkinSound(data.settings.bgTheme, 'send', data.settings.soundEnabled);
+    const newSummary = [
+      oldSummary ? `${oldSummary}\n` : '',
+      `【归档时段 ${new Date().toLocaleTimeString('zh-CN', { hour12: false })} · 共 ${toArchive.length} 条】`,
+      ...digestLines,
+    ]
+      .join('\n')
+      .slice(-6000);
 
+    const noticeMsg: ChatMessage = {
+      id: crypto.randomUUID(),
+      groupId,
+      senderType: 'system',
+      senderId: 'system',
+      senderName: '茶话会中枢',
+      content: `🗜️ ${autoTrigger ? '检测到长对话已接近上下文上限，已自动完成记忆压缩' : '已手动压缩本群长对话记忆'}：已将早期 **${toArchive.length} 条**记录浓缩写入本群长期记忆摘要，并保留最近 ${kept.length} 条原文细节。`,
+      timestamp: new Date().toISOString(),
+    };
+
+    const nextGroups = snap.groups.map((g) =>
+      g.id === groupId
+        ? { ...g, memorySummary: newSummary, memoryCompressedCount: (g.memoryCompressedCount || 0) + toArchive.length }
+        : g
+    );
+    const nextMsgs = [noticeMsg, ...kept];
+    dataRef.current = {
+      ...snap,
+      groups: nextGroups,
+      messagesByGroup: { ...snap.messagesByGroup, [groupId]: nextMsgs },
+    };
+    setData(dataRef.current);
+  };
+
+  const exportGroupMarkdown = async (group: ChatGroup) => {
+    const list = dataRef.current?.messagesByGroup[group.id] || [];
+    const lines = [
+      `# ${group.name} · 异界茶话会纪要`,
+      '',
+      `> 导出时间：${new Date().toLocaleString('zh-CN')}`,
+      group.workspacePath ? `> 工作区：\`${group.workspacePath}\`` : '',
+      group.memorySummary ? `\n## 长期记忆摘要\n\n${group.memorySummary}\n` : '',
+      '---',
+      '',
+    ];
+    for (const m of list) {
+      const ts = m.timestamp ? new Date(m.timestamp).toLocaleString('zh-CN') : '';
+      lines.push(`### ${m.senderName}${m.modelUsed ? ` (\`${m.modelUsed}\`)` : ''} · ${ts}`);
+      lines.push('');
+      lines.push(m.content || '');
+      lines.push('');
+    }
+    const res = await window.teaparty.exportMarkdown(group.name, lines.join('\n'));
+    if (res?.filePath) {
+      appendMessage(group.id, {
+        id: crypto.randomUUID(),
+        groupId: group.id,
+        senderType: 'system',
+        senderId: 'system',
+        senderName: '茶话会中枢',
+        content: `📥 已导出本群对话纪要至：${res.filePath}`,
+        timestamp: new Date().toISOString(),
+      });
+    }
+  };
+
+  const runOrchestration = async (
+    effective: string,
+    group: ChatGroup,
+    members: AgentProfile[],
+    replyTo?: ChatMessage | null,
+    snippet?: string | null
+  ) => {
+    // 长对话快到极限时自动压缩记忆（超过 36 条或累计超过 32,000 字）
+    const curMsgs = dataRef.current?.messagesByGroup[group.id] || [];
+    const totalChars = curMsgs.reduce((acc, m) => acc + String(m.content || '').length, 0);
+    if (curMsgs.length >= 36 || totalChars >= 32000) {
+      compactGroupMemory(group.id, true);
+    }
+    const freshGroup = dataRef.current?.groups.find((g) => g.id === group.id) || group;
+    const curSettings = dataRef.current?.settings || data.settings;
+    const userName = curSettings.userName || '用户';
     cancelledRef.current = false;
+    isOrchestratingRef.current = true;
     setIsOrchestrating(true);
+    group = freshGroup;
 
     try {
-      const replyHint = replyTo ? `（${userName}引用了 ${replyTo.senderName} 的发言：“${snippet}”）` : '';
+      const replyHint = replyTo ? `（${userName}引用了 ${replyTo.senderName} 的发言：“${snippet || ''}”）` : '';
       const mentioned = extractMentioned(effective, members);
       const isAll = effective.includes('@全体') || effective.includes('@all');
       const isNormal = group.collaborationMode === 'normalChat';
@@ -519,7 +625,11 @@ export default function App() {
       } else if (group.collaborationMode === 'orchestrated') {
         const leader = members.find((m) => m.id === group.leaderAgentId) || members[0];
         const teammates = members.filter((m) => m.id !== leader.id);
-        const roster = teammates.map((t) => `- @${t.name}（${t.roleTitle}）`).join('\n');
+        const thinkLabel = (s: string) => THINKING_OPTIONS.find((o) => o.value === s)?.label || s;
+        const formatMemberPower = (m: AgentProfile) =>
+          `- @${m.name} | 引擎: ${ENGINE_META[m.engineType].shortTag} | 当前模型: ${m.modelName} | 思考强度: ${thinkLabel(m.thinkingStrength)} | 定位: ${m.roleTitle}`;
+        const roster = teammates.map(formatMemberPower).join('\n');
+        const leaderSelfInfo = formatMemberPower(leader);
         const autoRework = Boolean(data.settings.orchestrateAutoRework);
         const rawMaxRework = Number(data.settings.orchestrateMaxReworkRounds ?? 3);
         const unlimitedRework = Number.isFinite(rawMaxRework) && rawMaxRework === 0;
@@ -546,26 +656,24 @@ export default function App() {
               });
             }
           }
-          if (!list.length) {
-            for (const mate of extractMentioned(text, teammates)) {
-              const tid = crypto.randomUUID();
-              list.push({ ag: mate, taskId: tid, title: `响应队长 ${leader.name} 的协同任务` });
-              upsertTask(group.id, {
-                id: tid,
-                title: `响应队长 ${leader.name} 的协同任务`,
-                assigneeAgentId: mate.id,
-                assigneeName: mate.name,
-                status: 'todo',
-              });
-            }
-          }
           return list;
         };
 
         let leaderReply = await invokeSingleAgent(
           leader,
           group,
-          `你是本群【主控队长】。请分析${userName}的需求：如需分工，请按行用 [TASK:@队友名] 任务内容 分配给：\n${roster}`
+          `你是本群【主控队长】。\n` +
+            `【你自己的实时配置】\n${leaderSelfInfo}\n` +
+            `【可调度的队友实时战力档案】\n${roster || '（当前群内无其他队友）'}\n\n` +
+            `【智能按需分工与并行调度规则（务必严格遵守）】\n` +
+            `1. 评估任务难度，切忌杀鸡用牛刀：\n` +
+            `   - 极简问题（日常提问、简单概念、几行小改动）：你自己直接回答或解决即可，**不要输出任何 [TASK:@...]**，不要打扰队友。\n` +
+            `   - 中等单一任务（单个独立模块/排查/脚本）：只需派给最匹配的 **1 位** 队友，不要无意义地派给所有人。\n` +
+            `   - 复杂多模块大任务：拆分成互不冲突的独立子任务，**同时派发给多位队友并行执行**。\n` +
+            `2. 按「当前真实模型实力 + 思考强度」动态派活（而非仅看名字）：\n` +
+            `   - 把最困难的架构、核心算法、复杂排错交给当前配置了更强高阶模型（且思考强度更高）的成员；\n` +
+            `   - 把文档、快速检索、辅助脚本、轻量审查交给轻量/高速模型；若某强模型换成了弱模型，请自动改派给群里当前更强的成员。\n` +
+            `3. 需要派活时，严格按行使用格式：[TASK:@队友名] 具体清晰的子任务要求（系统会自动让被点名的不同队友**同时并行开工**，全部完工后再由你总验收）。`
         );
 
         let reworkRound = 0;
@@ -573,28 +681,39 @@ export default function App() {
           const assigned = parseAssigned(leaderReply);
           if (!assigned.length) break;
 
+          // 按目标队员分组：不同队员真正并发执行 (Promise.all)，同一队员的多个子任务顺序执行防冲突
+          const byAgent = new Map<string, { ag: AgentProfile; taskId: string; title: string }[]>();
           for (const item of assigned) {
-            if (cancelledRef.current) break;
-            upsertTask(group.id, {
-              id: item.taskId,
-              title: item.title,
-              assigneeAgentId: item.ag.id,
-              assigneeName: item.ag.name,
-              status: 'inProgress',
-            });
-            await invokeSingleAgent(
-              item.ag,
-              group,
-              `队长 ${leader.name} 分配给你子任务：【${item.title}】。请充分使用技能完成并在群里汇报成果和文件路径。`
-            );
-            upsertTask(group.id, {
-              id: item.taskId,
-              title: item.title,
-              assigneeAgentId: item.ag.id,
-              assigneeName: item.ag.name,
-              status: cancelledRef.current ? 'blocked' : 'done',
-            });
+            if (!byAgent.has(item.ag.id)) byAgent.set(item.ag.id, []);
+            byAgent.get(item.ag.id)!.push(item);
           }
+
+          await Promise.all(
+            Array.from(byAgent.values()).map(async (items) => {
+              for (const item of items) {
+                if (cancelledRef.current) break;
+                upsertTask(group.id, {
+                  id: item.taskId,
+                  title: item.title,
+                  assigneeAgentId: item.ag.id,
+                  assigneeName: item.ag.name,
+                  status: 'inProgress',
+                });
+                await invokeSingleAgent(
+                  item.ag,
+                  group,
+                  `队长 ${leader.name} 分配给你子任务：【${item.title}】。${byAgent.size > 1 ? '（当前为多成员并行协作，请专注负责你自己的子任务，避免修改其他队友负责的无关文件。）' : ''}请充分使用技能完成并在群里汇报成果和文件路径。`
+                );
+                upsertTask(group.id, {
+                  id: item.taskId,
+                  title: item.title,
+                  assigneeAgentId: item.ag.id,
+                  assigneeName: item.ag.name,
+                  status: cancelledRef.current ? 'blocked' : 'done',
+                });
+              }
+            })
+          );
 
           if (cancelledRef.current) break;
           const reviewReply = await invokeSingleAgent(
@@ -663,12 +782,83 @@ export default function App() {
         }
       }
     } finally {
+      isOrchestratingRef.current = false;
       setIsOrchestrating(false);
+      if (!cancelledRef.current) {
+        window.teaparty.sendNotification?.(
+          `✨ ${group.name} 已完成回复`,
+          '本轮智能体协作已汇报完毕，点击查看详情'
+        );
+      }
     }
+
+    // 若运行期间用户有排队的插话，且未手动点暂停，则自动衔接处理队列中的插话
+    if (!cancelledRef.current && queuedTurnsRef.current.length > 0) {
+      const batch = queuedTurnsRef.current.splice(0);
+      const lastItem = batch[batch.length - 1];
+      const mergedText = batch.map((b) => b.effective).join('\n');
+      const snap = dataRef.current;
+      const nextGroup = snap?.groups.find((g) => g.id === lastItem.groupId) || group;
+      const nextMembers = nextGroup.memberAgentIds
+        .map((id) => snap?.agents.find((a) => a.id === id))
+        .filter(Boolean) as AgentProfile[];
+      if (nextMembers.length) {
+        await runOrchestration(mergedText, nextGroup, nextMembers, lastItem.replyTo, lastItem.snippet);
+      }
+    }
+  };
+
+  const handleSend = async (rawText: string, attachments: string[], replyTo?: ChatMessage | null) => {
+    const text = rawText.trim();
+    const effective = text || `请查看我发送的 ${attachments.length} 个附件。`;
+    const group = activeGroup;
+    const members = activeMembers;
+    if (!members.length) return;
+
+    const snippet = replyTo ? replyTo.content.replace(/\n/g, ' ').slice(0, 60) : null;
+    const userName = data.settings.userName || '用户';
+    const interjectMode = data.settings.interjectMode || 'queue';
+
+    if (isOrchestratingRef.current && interjectMode === 'interrupt') {
+      handleStopAll();
+      await new Promise((r) => setTimeout(r, 120));
+    }
+
+    appendMessage(group.id, {
+      id: crypto.randomUUID(),
+      groupId: group.id,
+      senderType: 'user',
+      senderId: 'user',
+      senderName: userName,
+      content: effective,
+      attachmentPaths: attachments,
+      replyToSender: replyTo?.senderName || null,
+      replyToSnippet: snippet,
+      timestamp: new Date().toISOString(),
+    });
+    playSkinSound(data.settings.bgTheme, 'send', data.settings.soundEnabled);
+
+    if (isOrchestratingRef.current && interjectMode === 'queue') {
+      queuedTurnsRef.current.push({ effective, groupId: group.id, replyTo, snippet });
+      appendMessage(group.id, {
+        id: crypto.randomUUID(),
+        groupId: group.id,
+        senderType: 'system',
+        senderId: 'system',
+        senderName: '茶话会中枢',
+        content: `⏳ 已加入智能排队（当前待处理 ${queuedTurnsRef.current.length} 条插话），将在当前 AI 完成手头工作后自动响应，避免并发冲突。`,
+        timestamp: new Date().toISOString(),
+      });
+      return;
+    }
+
+    await runOrchestration(effective, group, members, replyTo, snippet);
   };
 
   const handleStopAll = () => {
     cancelledRef.current = true;
+    queuedTurnsRef.current = [];
+    isOrchestratingRef.current = false;
     window.teaparty.cancelAllAgents();
     setPendingApprovals([]);
     setIsOrchestrating(false);
@@ -995,41 +1185,23 @@ export default function App() {
               setPreviewFilePath(fp);
               setShowRightPanel(true);
             }}
+            onCompactMemory={() => compactGroupMemory(activeGroup.id, false)}
+            onExportMarkdown={() => exportGroupMarkdown(activeGroup)}
+            onToggleGoldfish={() =>
+              updateGroupById(activeGroup.id, (g) => ({ ...g, goldfishReview: !g.goldfishReview }))
+            }
+            onViewProfile={(a) => setViewingProfileAgent(a)}
           />
 
-          {/* 右栏：内置实时预览舱 OR 战术协作控制舱 */}
+          {/* 右栏：万能内置文件预览舱（HTML / 图片 / 代码文本 / 脚本）OR 战术协作控制舱 */}
           {showRightPanel && (
             <aside className={`${rightHudW} flex flex-col gap-2.5 shrink-0 transition-all`}>
               {previewFilePath ? (
-                <div className="flex-1 liquid-glass rounded-2xl p-3 flex flex-col gap-2">
-                  <div className="flex items-center justify-between border-b border-white/10 pb-2">
-                    <div className="flex items-center gap-2 text-xs font-bold text-cyan-300 truncate">
-                      <Globe size={15} />
-                      <span className="truncate">{tr(lang, 'livePreviewTitle')}：{previewFilePath.split(/[\\/]/).pop()}</span>
-                    </div>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        onClick={() => window.teaparty.openPath(previewFilePath)}
-                        title="用外部浏览器打开"
-                        className="p-1 text-slate-300 hover:text-cyan-300 cursor-pointer"
-                      >
-                        <ExternalLink size={14} />
-                      </button>
-                      <button
-                        onClick={() => setPreviewFilePath(null)}
-                        title="返回战术控制舱"
-                        className="p-1 text-slate-300 hover:text-white cursor-pointer"
-                      >
-                        <X size={15} />
-                      </button>
-                    </div>
-                  </div>
-                  <iframe
-                    src={`file:///${previewFilePath.replace(/\\/g, '/')}`}
-                    title="实时预览"
-                    className="flex-1 w-full rounded-xl bg-black border border-white/10"
-                  />
-                </div>
+                <FilePreviewPane
+                  filePath={previewFilePath}
+                  titleLabel={tr(lang, 'livePreviewTitle')}
+                  onClose={() => setPreviewFilePath(null)}
+                />
               ) : (
                 <>
                   {/* 上：战术分工看板 */}
@@ -1077,7 +1249,31 @@ export default function App() {
                       </button>
                     </div>
                     <div className="flex-1 overflow-y-auto pt-2.5 space-y-2.5 pr-0.5">
-                      {data.agents.map((a) => {
+                      {data.agents.length === 0 ? (
+                        <div className="h-full flex flex-col items-center justify-center text-center px-3 py-6 gap-3">
+                          <div className="w-11 h-11 rounded-2xl bg-cyan-400/15 border border-cyan-400/40 flex items-center justify-center text-cyan-300">
+                            <Sparkles size={20} />
+                          </div>
+                          <div className="text-xs font-bold text-slate-200">控制舱暂无 AI 伙伴</div>
+                          <div className="text-[11px] text-slate-400 leading-relaxed">
+                            先去「账号与引擎」一键登录官方会员，或直接召唤第一位 AI 开始聊天！
+                          </div>
+                          <div className="flex flex-col w-full gap-1.5">
+                            <button
+                              onClick={() => setEditingAgent('new')}
+                              className="w-full py-2 rounded-xl bg-gradient-to-r from-cyan-400 to-violet-500 text-slate-950 font-bold text-xs cursor-pointer hover:opacity-90"
+                            >
+                              ✨ 召唤第一位 AI
+                            </button>
+                            <button
+                              onClick={() => setShowOnboarding(true)}
+                              className="w-full py-1.5 rounded-xl bg-white/5 border border-white/15 text-slate-300 text-[11px] hover:bg-white/10 cursor-pointer"
+                            >
+                              📖 查看新手引导教程
+                            </button>
+                          </div>
+                        </div>
+                      ) : data.agents.map((a) => {
                         const c = argbToHex(a.accentColorValue);
                         const inActiveGroup = activeGroup.memberAgentIds.includes(a.id);
                         const isLeader = inActiveGroup && activeGroup.leaderAgentId === a.id;
@@ -1297,23 +1493,27 @@ export default function App() {
               const groups = exists
                 ? prev.groups
                 : prev.groups.map((g) =>
-                    g.id === activeGroup.id ? { ...g, memberAgentIds: [...g.memberAgentIds, profile.id] } : g
+                    g.id === activeGroup.id
+                      ? {
+                          ...g,
+                          memberAgentIds: [...g.memberAgentIds, profile.id],
+                          leaderAgentId: g.leaderAgentId || profile.id,
+                        }
+                      : g
                   );
               return { ...prev, agents, groups };
             });
           }}
           onDelete={(id) => {
-            if (data.agents.length <= 1) return;
             setData((prev) => {
               if (!prev) return prev;
               const agents = prev.agents.filter((a) => a.id !== id);
               const groups = prev.groups.map((g) => {
                 const mem = g.memberAgentIds.filter((x) => x !== id);
-                const finalMem = mem.length ? mem : [agents[0].id];
                 return {
                   ...g,
-                  memberAgentIds: finalMem,
-                  leaderAgentId: finalMem.includes(g.leaderAgentId) ? g.leaderAgentId : finalMem[0],
+                  memberAgentIds: mem,
+                  leaderAgentId: mem.includes(g.leaderAgentId) ? g.leaderAgentId : mem[0] || '',
                 };
               });
               return { ...prev, agents, groups };
@@ -1395,8 +1595,37 @@ export default function App() {
       {showSettings && (
         <SettingsModal
           settings={data.settings}
-          onClose={() => setShowSettings(false)}
+          initialTab={settingsInitTab}
+          onOpenOnboarding={() => setShowOnboarding(true)}
+          onClose={() => {
+            setShowSettings(false);
+            setSettingsInitTab('general');
+          }}
           onSave={(next) => setData((prev) => (prev ? { ...prev, settings: next } : prev))}
+        />
+      )}
+
+      {viewingProfileAgent && (
+        <AgentProfileModal
+          agent={agentsMap[viewingProfileAgent.id] || viewingProfileAgent}
+          settings={data.settings}
+          language={lang}
+          onClose={() => setViewingProfileAgent(null)}
+          onEdit={() => setEditingAgent(agentsMap[viewingProfileAgent.id] || viewingProfileAgent)}
+        />
+      )}
+
+      {showOnboarding && (
+        <OnboardingModal
+          onClose={() => {
+            setShowOnboarding(false);
+            setData((prev) => (prev ? { ...prev, settings: { ...prev.settings, onboardingDone: true } } : prev));
+          }}
+          onOpenAccounts={() => {
+            setSettingsInitTab('accounts');
+            setShowSettings(true);
+          }}
+          onSummonFirstAi={() => setEditingAgent('new')}
         />
       )}
 

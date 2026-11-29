@@ -23,6 +23,8 @@ import {
   Puzzle,
   BookOpen,
   Volume2,
+  SlidersHorizontal,
+  KeyRound,
 } from 'lucide-react';
 import { playSkinSound, playThinkingSound } from '../soundEngine';
 import {
@@ -47,7 +49,7 @@ import {
   ThinkingStrength,
   UpdateCheckResult,
 } from '../types';
-import { AppLanguage, tr } from '../i18n';
+import { AppLanguage, tr, trThink } from '../i18n';
 
 export function LocalAvatar({
   agent,
@@ -721,10 +723,14 @@ export function InviteMembersModal({
 
 export function SettingsModal({
   settings,
+  initialTab,
+  onOpenOnboarding,
   onClose,
   onSave,
 }: {
   settings: AppSettings;
+  initialTab?: 'general' | 'workflow' | 'accounts' | 'appearance' | 'plugins' | 'about';
+  onOpenOnboarding?: () => void;
   onClose: () => void;
   onSave: (next: AppSettings) => void;
 }) {
@@ -736,15 +742,27 @@ export function SettingsModal({
     maxToolRounds: 20,
     orchestrateAutoRework: false,
     orchestrateMaxReworkRounds: 3,
+    interjectMode: 'queue',
     githubRepo: GITHUB_REPO,
     mcpServers: [],
     skillDirs: ['~/.dsh/skills', '~/.gemini/config/skills', '~/.yijie_teaparty/skills', '~/.claude/skills'],
     disabledSkillIds: [],
     ...settings,
   });
-  const [tab, setTab] = useState<'general' | 'appearance' | 'engines' | 'plugins' | 'about'>('general');
+  const [tab, setTab] = useState<'general' | 'workflow' | 'accounts' | 'appearance' | 'plugins' | 'about'>(
+    initialTab || 'general'
+  );
   const [checking, setChecking] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [engineStatus, setEngineStatus] = useState<{
+    antigravity: { installed: boolean; version: string; loggedIn: boolean };
+    codex: { installed: boolean; version: string; loggedIn: boolean };
+    claudeCode: { installed: boolean; version: string; loggedIn: boolean };
+    dsh: { installed: boolean; version: string; profilesCount: number };
+  } | null>(null);
+  const [checkingEngines, setCheckingEngines] = useState(false);
+  const [installingEngine, setInstallingEngine] = useState<'antigravity' | 'codex' | 'claudeCode' | null>(null);
+  const [engineActionMsg, setEngineActionMsg] = useState('');
   const [mcpStatuses, setMcpStatuses] = useState<McpServerStatus[]>([]);
   const [syncingMcp, setSyncingMcp] = useState(false);
   const [showJsonImport, setShowJsonImport] = useState(false);
@@ -757,7 +775,20 @@ export function SettingsModal({
   const [customSkillDir, setCustomSkillDir] = useState('');
   const lang = form.language || 'zh-CN';
 
+  const refreshEnginesStatus = async () => {
+    setCheckingEngines(true);
+    try {
+      const res = await window.teaparty.checkEnginesStatus?.(form);
+      if (res) setEngineStatus(res);
+    } finally {
+      setCheckingEngines(false);
+    }
+  };
+
   useEffect(() => {
+    if (tab === 'accounts') {
+      refreshEnginesStatus();
+    }
     if (tab === 'plugins') {
       window.teaparty.getMcpStatuses(form.mcpServers || []).then((st) => {
         if (Array.isArray(st)) setMcpStatuses(st);
@@ -830,8 +861,9 @@ export function SettingsModal({
 
   const tabs = [
     { id: 'general' as const, label: tr(lang, 'tabGeneral'), icon: Globe },
+    { id: 'accounts' as const, label: tr(lang, 'tabAccounts'), icon: KeyRound },
+    { id: 'workflow' as const, label: tr(lang, 'tabWorkflow'), icon: SlidersHorizontal },
     { id: 'appearance' as const, label: tr(lang, 'tabAppearance'), icon: Palette },
-    { id: 'engines' as const, label: tr(lang, 'tabEngines'), icon: Cpu },
     { id: 'plugins' as const, label: tr(lang, 'tabPlugins'), icon: Puzzle },
     { id: 'about' as const, label: tr(lang, 'tabAbout'), icon: Info },
   ];
@@ -847,7 +879,7 @@ export function SettingsModal({
 
   return (
     <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="liquid-glass rounded-2xl w-[720px] h-[540px] flex flex-col overflow-hidden">
+      <div className="liquid-glass rounded-2xl w-[780px] h-[590px] flex flex-col overflow-hidden">
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-white/10">
           <span className="font-bold text-base">
             {tr(lang, 'appName')} · {tr(lang, 'settingsTitle')}
@@ -920,7 +952,11 @@ export function SettingsModal({
                     className="mt-1.5 w-full px-3.5 py-2.5 rounded-xl bg-black/35 border border-white/15 focus:border-cyan-400 text-sm text-white outline-none"
                   />
                 </label>
+              </>
+            )}
 
+            {tab === 'workflow' && (
+              <>
                 <div className="p-3.5 rounded-xl bg-black/25 border border-white/10 space-y-2.5">
                   <div className="flex items-center justify-between">
                     <div>
@@ -1043,6 +1079,37 @@ export function SettingsModal({
                       </div>
                     </div>
                   )}
+                </div>
+
+                <div className="p-3.5 rounded-xl bg-black/25 border border-white/10 space-y-2.5">
+                  <div>
+                    <div className="text-xs font-semibold text-white">{tr(lang, 'interjectModeTitle')}</div>
+                    <div className="text-[11px] text-slate-400 mt-0.5">{tr(lang, 'interjectModeDesc')}</div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      onClick={() => setForm({ ...form, interjectMode: 'queue' })}
+                      className={`p-2.5 rounded-xl text-left border cursor-pointer transition ${
+                        (form.interjectMode || 'queue') === 'queue'
+                          ? 'bg-cyan-400/20 border-cyan-400 text-white'
+                          : 'bg-white/5 border-white/10 text-slate-300 hover:border-white/25'
+                      }`}
+                    >
+                      <div className="text-xs font-bold">{tr(lang, 'interjectQueue')}</div>
+                      <div className="text-[10.5px] text-slate-400 mt-0.5">{tr(lang, 'interjectQueueDesc')}</div>
+                    </button>
+                    <button
+                      onClick={() => setForm({ ...form, interjectMode: 'interrupt' })}
+                      className={`p-2.5 rounded-xl text-left border cursor-pointer transition ${
+                        form.interjectMode === 'interrupt'
+                          ? 'bg-amber-400/20 border-amber-400 text-white'
+                          : 'bg-white/5 border-white/10 text-slate-300 hover:border-white/25'
+                      }`}
+                    >
+                      <div className="text-xs font-bold">{tr(lang, 'interjectInterrupt')}</div>
+                      <div className="text-[10.5px] text-slate-400 mt-0.5">{tr(lang, 'interjectInterruptDesc')}</div>
+                    </button>
+                  </div>
                 </div>
               </>
             )}
@@ -1192,44 +1259,274 @@ export function SettingsModal({
               </>
             )}
 
-            {tab === 'engines' && (
-              <div className="space-y-3">
-                <label className="block text-xs text-slate-400">
-                  Antigravity CLI (agy) 路径
-                  <input
-                    value={form.agyPath}
-                    onChange={(e) => setForm({ ...form, agyPath: e.target.value })}
-                    placeholder="agy"
-                    className="mt-1 w-full px-3 py-2 rounded-xl bg-black/35 border border-white/15 text-xs text-white outline-none"
-                  />
-                </label>
-                <label className="block text-xs text-slate-400">
-                  Codex CLI 路径
-                  <input
-                    value={form.codexPath}
-                    onChange={(e) => setForm({ ...form, codexPath: e.target.value })}
-                    placeholder="codex"
-                    className="mt-1 w-full px-3 py-2 rounded-xl bg-black/35 border border-white/15 text-xs text-white outline-none"
-                  />
-                </label>
-                <label className="block text-xs text-slate-400">
-                  DSH CLI 路径
-                  <input
-                    value={form.dshPath}
-                    onChange={(e) => setForm({ ...form, dshPath: e.target.value })}
-                    placeholder="dsh"
-                    className="mt-1 w-full px-3 py-2 rounded-xl bg-black/35 border border-white/15 text-xs text-white outline-none"
-                  />
-                </label>
-                <label className="block text-xs text-slate-400">
-                  ADB 路径（安卓控制）
-                  <input
-                    value={form.adbPath}
-                    onChange={(e) => setForm({ ...form, adbPath: e.target.value })}
-                    placeholder="adb"
-                    className="mt-1 w-full px-3 py-2 rounded-xl bg-black/35 border border-white/15 text-xs text-white outline-none"
-                  />
-                </label>
+            {tab === 'accounts' && (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="text-xs font-bold text-cyan-300">官方订阅会员一键接入中心（免 API Key）</div>
+                    <div className="text-[11px] text-slate-400 mt-0.5">
+                      自动检测本机官方运行时，一键安装并唤起浏览器完成官方授权，直接复用会员额度
+                    </div>
+                  </div>
+                  <button
+                    disabled={checkingEngines}
+                    onClick={refreshEnginesStatus}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/5 border border-white/15 text-xs text-slate-200 hover:bg-white/10 cursor-pointer shrink-0"
+                  >
+                    <RefreshCw size={13} className={checkingEngines ? 'animate-spin' : ''} />
+                    <span>{checkingEngines ? '检测中...' : '刷新状态'}</span>
+                  </button>
+                </div>
+
+                {engineActionMsg && (
+                  <div className="p-2.5 rounded-xl bg-cyan-400/15 border border-cyan-400/40 text-xs text-cyan-200">
+                    {engineActionMsg}
+                  </div>
+                )}
+
+                {/* 1. Antigravity 官方会员卡片 */}
+                <div className="p-3.5 rounded-2xl bg-black/25 border border-white/10 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`w-2 h-2 rounded-full ${
+                          engineStatus?.antigravity.loggedIn
+                            ? 'bg-emerald-400 shadow-[0_0_8px_#34d399]'
+                            : engineStatus?.antigravity.installed
+                              ? 'bg-amber-400'
+                              : 'bg-slate-500'
+                        }`}
+                      />
+                      <span className="text-sm font-bold text-white">Antigravity 官方会员</span>
+                      <span className="text-[10.5px] px-2 py-0.5 rounded-full bg-white/5 text-slate-300 font-mono">
+                        {engineStatus?.antigravity.loggedIn
+                          ? '✅ 已登录就绪'
+                          : engineStatus?.antigravity.installed
+                            ? '已安装 · 待登录'
+                            : '未安装 CLI'}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-400 mt-1 truncate">
+                      {engineStatus?.antigravity.version || '支持 Gemini 4 / Claude Opus & Sonnet 官方会员免 Key 直连'}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {!engineStatus?.antigravity.installed ? (
+                      <button
+                        disabled={installingEngine !== null}
+                        onClick={async () => {
+                          setInstallingEngine('antigravity');
+                          setEngineActionMsg('正在后台安装 Antigravity 官方 CLI，请稍候...');
+                          const res = await window.teaparty.installEngine('antigravity');
+                          setInstallingEngine(null);
+                          setEngineActionMsg(res.message || (res.ok ? '安装成功' : '安装失败'));
+                          refreshEnginesStatus();
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-cyan-400 text-slate-950 font-bold text-xs cursor-pointer hover:opacity-90"
+                      >
+                        {installingEngine === 'antigravity' ? '安装中...' : '⚡ 一键安装'}
+                      </button>
+                    ) : (
+                      <button
+                        onClick={async () => {
+                          setEngineActionMsg('已打开 Antigravity 官方登录引导，请在浏览器完成授权后点击右上角「刷新状态」。');
+                          await window.teaparty.loginEngine('antigravity', form);
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-cyan-400/20 border border-cyan-400/50 text-cyan-200 font-semibold text-xs cursor-pointer hover:bg-cyan-400/30"
+                      >
+                        🔐 {engineStatus.antigravity.loggedIn ? '重新登录 / 切号' : '登录官方账号'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* 2. Codex / ChatGPT 官方会员卡片 */}
+                <div className="p-3.5 rounded-2xl bg-black/25 border border-white/10 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`w-2 h-2 rounded-full ${
+                          engineStatus?.codex.loggedIn
+                            ? 'bg-emerald-400 shadow-[0_0_8px_#34d399]'
+                            : engineStatus?.codex.installed
+                              ? 'bg-amber-400'
+                              : 'bg-slate-500'
+                        }`}
+                      />
+                      <span className="text-sm font-bold text-white">Codex / ChatGPT 官方会员</span>
+                      <span className="text-[10.5px] px-2 py-0.5 rounded-full bg-white/5 text-slate-300 font-mono">
+                        {engineStatus?.codex.loggedIn
+                          ? '✅ 已登录就绪'
+                          : engineStatus?.codex.installed
+                            ? '已安装 · 待登录'
+                            : '未安装 CLI'}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-400 mt-1 truncate">
+                      {engineStatus?.codex.version || '支持 ChatGPT Plus / Pro 订阅会员免 API Key 直连与实时联网'}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {!engineStatus?.codex.installed ? (
+                      <button
+                        disabled={installingEngine !== null}
+                        onClick={async () => {
+                          setInstallingEngine('codex');
+                          setEngineActionMsg('正在后台安装 Codex 官方 CLI (@openai/codex)，请稍候...');
+                          const res = await window.teaparty.installEngine('codex');
+                          setInstallingEngine(null);
+                          setEngineActionMsg(res.message || (res.ok ? '安装成功' : '安装失败'));
+                          refreshEnginesStatus();
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-emerald-400 text-slate-950 font-bold text-xs cursor-pointer hover:opacity-90"
+                      >
+                        {installingEngine === 'codex' ? '安装中...' : '⚡ 一键安装'}
+                      </button>
+                    ) : (
+                      <button
+                        onClick={async () => {
+                          setEngineActionMsg('已启动 Codex 官方浏览器登录，请授权完成后点击右上角「刷新状态」。');
+                          await window.teaparty.loginEngine('codex', form);
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-emerald-400/20 border border-emerald-400/50 text-emerald-200 font-semibold text-xs cursor-pointer hover:bg-emerald-400/30"
+                      >
+                        🔐 {engineStatus.codex.loggedIn ? '重新登录 / 切号' : '登录 ChatGPT 账号'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* 3. Claude Code 官方会员卡片 */}
+                <div className="p-3.5 rounded-2xl bg-black/25 border border-white/10 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`w-2 h-2 rounded-full ${
+                          engineStatus?.claudeCode?.loggedIn
+                            ? 'bg-emerald-400 shadow-[0_0_8px_#34d399]'
+                            : engineStatus?.claudeCode?.installed
+                              ? 'bg-amber-400'
+                              : 'bg-slate-500'
+                        }`}
+                      />
+                      <span className="text-sm font-bold text-white">Claude Code 官方会员</span>
+                      <span className="text-[10.5px] px-2 py-0.5 rounded-full bg-white/5 text-slate-300 font-mono">
+                        {engineStatus?.claudeCode?.loggedIn
+                          ? '✅ 已登录就绪'
+                          : engineStatus?.claudeCode?.installed
+                            ? '已安装 · 待登录'
+                            : '未安装 CLI'}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-400 mt-1 truncate">
+                      {engineStatus?.claudeCode?.version || '支持 Claude Pro / Max 订阅会员免 API Key 直连'}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {!engineStatus?.claudeCode?.installed ? (
+                      <button
+                        disabled={installingEngine !== null}
+                        onClick={async () => {
+                          setInstallingEngine('claudeCode');
+                          setEngineActionMsg('正在后台安装 Claude Code CLI (@anthropic-ai/claude-code)，请稍候...');
+                          const res = await window.teaparty.installEngine('claudeCode');
+                          setInstallingEngine(null);
+                          setEngineActionMsg(res.message || (res.ok ? '安装成功' : '安装失败'));
+                          refreshEnginesStatus();
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-amber-400 text-slate-950 font-bold text-xs cursor-pointer hover:opacity-90"
+                      >
+                        {installingEngine === 'claudeCode' ? '安装中...' : '⚡ 一键安装'}
+                      </button>
+                    ) : (
+                      <button
+                        onClick={async () => {
+                          setEngineActionMsg('已启动 Claude Code 官方浏览器登录，请授权完成后点击右上角「刷新状态」。');
+                          await window.teaparty.loginEngine('claudeCode', form);
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-amber-400/20 border border-amber-400/50 text-amber-200 font-semibold text-xs cursor-pointer hover:bg-amber-400/30"
+                      >
+                        🔐 {engineStatus.claudeCode.loggedIn ? '重新登录 / 切号' : '登录 Claude 账号'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* 4. DeepSeek Harness (DSH) 状态卡片 */}
+                <div className="p-3.5 rounded-2xl bg-black/25 border border-white/10 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`w-2 h-2 rounded-full ${
+                          engineStatus?.dsh.installed ? 'bg-violet-400 shadow-[0_0_8px_#a78bfa]' : 'bg-slate-500'
+                        }`}
+                      />
+                      <span className="text-sm font-bold text-white">DeepSeek Harness (dsh)</span>
+                      <span className="text-[10.5px] px-2 py-0.5 rounded-full bg-white/5 text-slate-300 font-mono">
+                        {engineStatus?.dsh.installed
+                          ? `✅ 已发现 ${engineStatus.dsh.profilesCount} 个 Profile`
+                          : '未检测到本机 dsh'}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-slate-400 mt-1 truncate">
+                      {engineStatus?.dsh.version || '安装后可直接桥接本机 DSH Profile 及已装插件进群协作'}
+                    </div>
+                  </div>
+                </div>
+
+                {/* 折叠高级 CLI 路径配置（平时隐藏不杂乱） */}
+                <details className="rounded-xl bg-black/20 border border-white/10 p-3">
+                  <summary className="text-xs text-slate-300 font-semibold cursor-pointer select-none">
+                    高级：自定义 CLI 可执行文件路径（一般留默认即可）
+                  </summary>
+                  <div className="space-y-2.5 pt-3">
+                    <label className="block text-xs text-slate-400">
+                      Antigravity CLI (agy) 路径
+                      <input
+                        value={form.agyPath}
+                        onChange={(e) => setForm({ ...form, agyPath: e.target.value })}
+                        placeholder="agy"
+                        className="mt-1 w-full px-3 py-1.5 rounded-lg bg-black/35 border border-white/15 text-xs text-white outline-none"
+                      />
+                    </label>
+                    <label className="block text-xs text-slate-400">
+                      Codex CLI 路径
+                      <input
+                        value={form.codexPath}
+                        onChange={(e) => setForm({ ...form, codexPath: e.target.value })}
+                        placeholder="codex"
+                        className="mt-1 w-full px-3 py-1.5 rounded-lg bg-black/35 border border-white/15 text-xs text-white outline-none"
+                      />
+                    </label>
+                    <label className="block text-xs text-slate-400">
+                      Claude Code CLI 路径
+                      <input
+                        value={form.claudePath || 'claude'}
+                        onChange={(e) => setForm({ ...form, claudePath: e.target.value })}
+                        placeholder="claude"
+                        className="mt-1 w-full px-3 py-1.5 rounded-lg bg-black/35 border border-white/15 text-xs text-white outline-none"
+                      />
+                    </label>
+                    <label className="block text-xs text-slate-400">
+                      DSH CLI 路径
+                      <input
+                        value={form.dshPath}
+                        onChange={(e) => setForm({ ...form, dshPath: e.target.value })}
+                        placeholder="dsh"
+                        className="mt-1 w-full px-3 py-1.5 rounded-lg bg-black/35 border border-white/15 text-xs text-white outline-none"
+                      />
+                    </label>
+                    <label className="block text-xs text-slate-400">
+                      ADB 路径（安卓控制）
+                      <input
+                        value={form.adbPath}
+                        onChange={(e) => setForm({ ...form, adbPath: e.target.value })}
+                        placeholder="adb"
+                        className="mt-1 w-full px-3 py-1.5 rounded-lg bg-black/35 border border-white/15 text-xs text-white outline-none"
+                      />
+                    </label>
+                  </div>
+                </details>
               </div>
             )}
 
@@ -1612,6 +1909,17 @@ export function SettingsModal({
                   >
                     <ExternalLink size={14} /> GitHub 仓库
                   </button>
+                  {onOpenOnboarding && (
+                    <button
+                      onClick={() => {
+                        onClose();
+                        onOpenOnboarding();
+                      }}
+                      className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-violet-500/20 border border-violet-400/45 text-violet-200 text-xs hover:bg-violet-500/30 cursor-pointer"
+                    >
+                      <BookOpen size={14} /> 查看新手教程
+                    </button>
+                  )}
                 </div>
 
                 {updateInfo && (
@@ -1749,6 +2057,401 @@ export function UpdateAvailableModal({
             className="flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs bg-emerald-400 text-slate-950 font-bold hover:bg-emerald-300 cursor-pointer"
           >
             <ExternalLink size={14} /> 立即前往更新
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function OnboardingModal({
+  onClose,
+  onOpenAccounts,
+  onSummonFirstAi,
+}: {
+  onClose: () => void;
+  onOpenAccounts: () => void;
+  onSummonFirstAi: () => void;
+}) {
+  const [step, setStep] = useState(0);
+
+  const steps = [
+    {
+      badge: 'STEP 1 / 3 · 账号与引擎接入',
+      title: '欢迎来到《异界茶话会》✨',
+      desc: '把你手里的官方会员 AI 与第三方 API 汇聚到同一个液态玻璃群聊中协同工作。',
+      cards: [
+        {
+          title: '🔐 官方订阅会员免 API Key 直连',
+          detail: '支持 Antigravity、Codex (ChatGPT Plus/Pro)、Claude Code (Claude Pro/Max) —— 在设置里点一下「一键安装 / 登录官方账号」即可直接复用会员额度。',
+        },
+        {
+          title: '🔑 OpenCode GO & 任意 OpenAI 兼容 API',
+          detail: '也支持 DeepSeek 官方、中转站、Ollama 或 OpenCode GO，填入 API Key 即可获得联网搜索、本地工具与 MCP 插件能力。',
+        },
+      ],
+      actionLabel: '前往「账号与引擎」登录',
+      onAction: () => {
+        onClose();
+        onOpenAccounts();
+      },
+    },
+    {
+      badge: 'STEP 2 / 3 · 召唤你的 AI 伙伴',
+      title: '自由组建你的专属 AI 小队',
+      desc: '首次安装默认保持控制舱干净空白，你可以随心定制每一位 AI 的名字、头像、性格与技能权限。',
+      cards: [
+        {
+          title: '✨ 点击「召唤 AI」创建角色',
+          detail: '在左下角点「召唤 AI」（或右侧控制舱右上角 + 号），选择底层引擎、模型、思考强度与专属霓虹配色，保存后会自动加入当前群聊。',
+        },
+        {
+          title: '🛡️ 三级执行安全策略',
+          detail: '推荐「危险操作审批」：读文件、联网搜索自动放行，写文件或执行命令会先弹审批横幅由你确认。',
+        },
+      ],
+      actionLabel: '立即召唤第一位 AI',
+      onAction: () => {
+        onClose();
+        onSummonFirstAi();
+      },
+    },
+    {
+      badge: 'STEP 3 / 3 · 高效协作与插件生态',
+      title: '4 种群聊模式 × 插件 × 万能预览舱',
+      desc: '既可以像朋友一样吹水查天气，也可以像研发团队一样拆解任务、自动修复 Bug 到验收通过。',
+      cards: [
+        {
+          title: '🎭 右键左侧群组切换模式 + 🐠 金鱼独立审稿',
+          detail: '支持普通聊天 / 自由茶话 / 主控分工 / 接力互审；顶部开启「🐠 金鱼审稿」可屏蔽群聊偏见独立查错。',
+        },
+        {
+          title: '⚡ 斜杠指令 /、万能内置预览 & MCP 插件',
+          detail: '输入框敲 / 呼出快捷命令（/compact 压缩记忆、/export 导出纪要）；点击 HTML、图片或代码文件即可在右侧实时预览；设置中支持一键导入常用 MCP 插件。',
+        },
+      ],
+      actionLabel: '开始异界茶话会',
+      onAction: onClose,
+    },
+  ];
+
+  const cur = steps[step];
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-md flex items-center justify-center p-4">
+      <div className="liquid-glass rounded-3xl w-[580px] p-6 space-y-5 border-cyan-400/40 shadow-[0_0_50px_rgba(0,240,255,0.18)]">
+        <div className="flex items-center justify-between">
+          <span className="text-[11px] font-mono font-bold px-2.5 py-1 rounded-full bg-cyan-400/15 border border-cyan-400/40 text-cyan-300">
+            {cur.badge}
+          </span>
+          <button onClick={onClose} className="text-slate-400 hover:text-white cursor-pointer" title="跳过引导">
+            <X size={18} />
+          </button>
+        </div>
+
+        <div>
+          <h2 className="text-xl font-bold text-white">{cur.title}</h2>
+          <p className="text-xs text-slate-300 mt-1.5 leading-relaxed">{cur.desc}</p>
+        </div>
+
+        <div className="space-y-2.5">
+          {cur.cards.map((c) => (
+            <div key={c.title} className="p-3.5 rounded-2xl bg-black/30 border border-white/10 space-y-1">
+              <div className="text-xs font-bold text-cyan-200">{c.title}</div>
+              <div className="text-[11.5px] text-slate-300 leading-relaxed">{c.detail}</div>
+            </div>
+          ))}
+        </div>
+
+        <div className="flex items-center justify-between pt-2 border-t border-white/10">
+          <div className="flex items-center gap-1.5">
+            {steps.map((_, idx) => (
+              <button
+                key={idx}
+                onClick={() => setStep(idx)}
+                className={`h-2 rounded-full transition-all cursor-pointer ${
+                  idx === step ? 'w-7 bg-cyan-400' : 'w-2 bg-white/20 hover:bg-white/40'
+                }`}
+              />
+            ))}
+          </div>
+
+          <div className="flex items-center gap-2">
+            {step > 0 && (
+              <button
+                onClick={() => setStep((s) => s - 1)}
+                className="px-3.5 py-2 rounded-xl text-xs text-slate-300 hover:bg-white/5 cursor-pointer"
+              >
+                上一步
+              </button>
+            )}
+            <button
+              onClick={cur.onAction}
+              className="px-4 py-2 rounded-xl text-xs font-semibold bg-white/10 border border-cyan-400/40 text-cyan-200 hover:bg-cyan-400/20 cursor-pointer"
+            >
+              {cur.actionLabel}
+            </button>
+            {step < steps.length - 1 && (
+              <button
+                onClick={() => setStep((s) => s + 1)}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-gradient-to-r from-cyan-400 to-violet-500 text-slate-950 cursor-pointer hover:opacity-90"
+              >
+                下一步 →
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function AgentProfileModal({
+  agent,
+  settings,
+  language,
+  onClose,
+  onEdit,
+  onMention,
+}: {
+  agent: AgentProfile;
+  settings?: AppSettings;
+  language: AppLanguage;
+  onClose: () => void;
+  onEdit: () => void;
+  onMention?: () => void;
+}) {
+  const accent = argbToHex(agent.accentColorValue);
+  const [quota, setQuota] = useState<{
+    hasQuota: boolean;
+    planLabel?: string;
+    items?: { id: string; label: string; remainingPct: number; usedPct?: number; resetText?: string; color: string }[];
+    error?: string;
+    officialUrl?: string;
+  } | null>(null);
+  const [loadingQuota, setLoadingQuota] = useState(false);
+
+  const loadQuota = async () => {
+    if (!['antigravity', 'codex', 'claudeCode', 'dshOpenCode'].includes(agent.engineType)) {
+      setQuota({ hasQuota: false });
+      return;
+    }
+    setLoadingQuota(true);
+    try {
+      const q = await window.teaparty.getAgentQuota?.(agent, settings);
+      if (q) setQuota(q);
+    } finally {
+      setLoadingQuota(false);
+    }
+  };
+
+  useEffect(() => {
+    loadQuota();
+  }, [agent.id, agent.engineType, agent.modelName]);
+
+  const policyLabel =
+    agent.permissionPolicy === 'readOnly'
+      ? language === 'en-US'
+        ? 'Read Only'
+        : language === 'ja-JP'
+          ? '読み取り専用'
+          : '只读观察'
+      : agent.permissionPolicy === 'autoRun'
+        ? language === 'en-US'
+          ? 'Full Auto'
+          : language === 'ja-JP'
+            ? '全自動'
+            : '全自动托管'
+        : language === 'en-US'
+          ? 'Ask on Write'
+          : language === 'ja-JP'
+            ? '危険操作承認'
+            : '危险操作审批';
+
+  const enabledSkills = [
+    agent.skills?.fileSystem !== false && (language === 'en-US' ? 'Files' : '文件读写'),
+    agent.skills?.terminal !== false && (language === 'en-US' ? 'Terminal' : '终端指令'),
+    agent.skills?.codeSearch !== false && (language === 'en-US' ? 'Code Search' : '代码搜索'),
+    agent.skills?.webFetch !== false && (language === 'en-US' ? 'Web Search' : '联网搜索'),
+    agent.skills?.gitTools !== false && 'Git',
+    agent.skills?.browser !== false && (language === 'en-US' ? 'Browser' : '浏览器'),
+    agent.skills?.desktopControl !== false && (language === 'en-US' ? 'Desktop' : '电脑控制'),
+    agent.skills?.adb !== false && 'ADB',
+    agent.skills?.mcpPlugins !== false && 'MCP',
+    agent.skills?.localSkills !== false && 'SKILL.md',
+  ].filter(Boolean) as string[];
+
+  const cycleLabel = (c: '5h' | 'week' | 'month') =>
+    c === '5h' ? tr(language, 'quota5h') : c === 'week' ? tr(language, 'quotaWeek') : tr(language, 'quotaMonth');
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-4">
+      <div
+        className="liquid-glass rounded-3xl w-[540px] max-h-[86vh] flex flex-col overflow-hidden"
+        style={{ borderColor: `${accent}66`, boxShadow: `0 0 42px ${accent}25` }}
+      >
+        {/* 顶部名片头 */}
+        <div
+          className="p-5 border-b border-white/10 flex items-center gap-4"
+          style={{ background: `linear-gradient(135deg, ${accent}24 0%, transparent 65%)` }}
+        >
+          <LocalAvatar agent={agent} size={64} />
+          <div className="flex-1 min-w-0">
+            <div className="flex items-center gap-2">
+              <h3 className="text-lg font-bold text-white truncate">{agent.name}</h3>
+              <span
+                style={{ borderColor: `${accent}66`, color: accent, background: `${accent}1a` }}
+                className="text-[10.5px] px-2 py-0.5 rounded-full border font-mono shrink-0"
+              >
+                {ENGINE_META[agent.engineType].shortTag}
+              </span>
+            </div>
+            <div className="text-xs text-slate-300 mt-0.5 truncate">{agent.roleTitle}</div>
+            <div className="text-[11px] text-slate-400 font-mono mt-1 truncate">
+              {ENGINE_META[agent.engineType].label} · {agent.modelName}
+            </div>
+          </div>
+          <button onClick={onClose} className="p-1.5 text-slate-400 hover:text-white cursor-pointer self-start">
+            <X size={18} />
+          </button>
+        </div>
+
+        {/* 主体信息 */}
+        <div className="flex-1 overflow-y-auto p-5 space-y-4">
+          <div className="grid grid-cols-3 gap-2.5">
+            <div className="p-2.5 rounded-xl bg-black/25 border border-white/10">
+              <div className="text-[10.5px] text-slate-400">{tr(language, 'profileModel')}</div>
+              <div className="text-xs font-bold text-white font-mono truncate mt-0.5" title={agent.modelName}>
+                {agent.modelName}
+              </div>
+            </div>
+            <div className="p-2.5 rounded-xl bg-black/25 border border-white/10">
+              <div className="text-[10.5px] text-slate-400">{tr(language, 'profileThinking')}</div>
+              <div className="text-xs font-bold text-cyan-300 mt-0.5">{trThink(language, agent.thinkingStrength)}</div>
+            </div>
+            <div className="p-2.5 rounded-xl bg-black/25 border border-white/10">
+              <div className="text-[10.5px] text-slate-400">{tr(language, 'profilePolicy')}</div>
+              <div className="text-xs font-bold text-emerald-300 mt-0.5">{policyLabel}</div>
+            </div>
+          </div>
+
+          {/* 仅针对有额度限制的 4 大订阅引擎展示官方实时剩余额度 */}
+          {(['antigravity', 'codex', 'claudeCode', 'dshOpenCode'].includes(agent.engineType)) && (
+            <div className="p-3.5 rounded-2xl bg-black/25 border border-white/10 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="text-xs font-bold text-cyan-300">⚡ {tr(language, 'quotaTitle')}</span>
+                  {quota?.planLabel && (
+                    <span className="text-[10.5px] px-2 py-0.5 rounded-full bg-white/5 text-slate-300 font-mono truncate">
+                      {quota.planLabel}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    disabled={loadingQuota}
+                    onClick={loadQuota}
+                    className="flex items-center gap-1 text-[11px] text-slate-400 hover:text-cyan-300 cursor-pointer"
+                  >
+                    <RefreshCw size={11} className={loadingQuota ? 'animate-spin' : ''} />
+                    <span>{loadingQuota ? '...' : '刷新'}</span>
+                  </button>
+                  {quota?.officialUrl && (
+                    <button
+                      onClick={() => window.teaparty.openPath(quota.officialUrl!)}
+                      className="flex items-center gap-1 text-[11px] text-cyan-300 hover:underline cursor-pointer"
+                    >
+                      <ExternalLink size={11} /> {tr(language, 'quotaOpenOfficial')}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {loadingQuota && !quota?.items?.length ? (
+                <div className="py-3 text-center text-xs text-slate-400">正在拉取官方实时额度...</div>
+              ) : quota?.items && quota.items.length > 0 ? (
+                <div className="space-y-2">
+                  {quota.items.map((it) => (
+                    <div key={it.id} className="p-2.5 rounded-xl bg-black/30 border border-white/10 space-y-1.5">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-semibold text-slate-200">{it.label}</span>
+                        <span
+                          className="font-mono font-bold"
+                          style={{ color: it.remainingPct <= 15 ? '#fb7185' : it.color }}
+                        >
+                          {it.remainingPct}%
+                        </span>
+                      </div>
+                      <div className="w-full h-2 rounded-full bg-white/10 overflow-hidden">
+                        <div
+                          style={{
+                            width: `${it.remainingPct}%`,
+                            background: it.remainingPct <= 15 ? '#fb7185' : it.color,
+                          }}
+                          className="h-full rounded-full transition-all"
+                        />
+                      </div>
+                      {it.resetText && (
+                        <div className="text-[10.5px] text-slate-400 text-right font-mono">{it.resetText}</div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="text-[11px] text-slate-400 leading-relaxed">
+                  {quota?.error || tr(language, 'quotaOfficialHint')}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 已启用技能 */}
+          <div>
+            <div className="text-xs text-slate-400 mb-1.5">{tr(language, 'profileSkills')}</div>
+            <div className="flex flex-wrap gap-1.5">
+              {enabledSkills.map((sk) => (
+                <span
+                  key={sk}
+                  className="px-2 py-0.5 rounded-lg bg-white/5 border border-white/10 text-[11px] text-slate-200"
+                >
+                  {sk}
+                </span>
+              ))}
+            </div>
+          </div>
+
+          {/* 人设提示词 */}
+          {agent.systemPrompt && (
+            <div>
+              <div className="text-xs text-slate-400 mb-1">{tr(language, 'profilePrompt')}</div>
+              <div className="p-3 rounded-xl bg-black/25 border border-white/10 text-xs text-slate-300 leading-relaxed whitespace-pre-wrap max-h-28 overflow-y-auto">
+                {agent.systemPrompt}
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center justify-end gap-2 px-5 py-3 border-t border-white/10 bg-black/20">
+          {onMention && (
+            <button
+              onClick={() => {
+                onMention();
+                onClose();
+              }}
+              className="px-3.5 py-2 rounded-xl bg-white/5 border border-white/15 text-xs text-cyan-200 hover:bg-white/10 cursor-pointer"
+            >
+              {tr(language, 'profileMentionBtn')}
+            </button>
+          )}
+          <button
+            onClick={() => {
+              onClose();
+              onEdit();
+            }}
+            style={{ background: accent }}
+            className="px-4 py-2 rounded-xl text-xs font-bold text-slate-950 cursor-pointer hover:opacity-90"
+          >
+            {tr(language, 'profileEditBtn')}
           </button>
         </div>
       </div>

@@ -1,0 +1,217 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import hljs from 'highlight.js';
+import { Copy, Check, ExternalLink, FolderOpen, Globe, Image as ImageIcon, FileCode2, X, RefreshCw } from 'lucide-react';
+
+export type FileKind = 'html' | 'image' | 'textCode' | 'script' | 'binary';
+
+const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.svg']);
+const SCRIPT_EXTS = new Set(['.bat', '.cmd', '.ps1', '.sh', '.vbs']);
+const TEXT_CODE_EXTS = new Set([
+  '.txt', '.md', '.markdown', '.log', '.json', '.jsonc', '.yml', '.yaml', '.toml', '.ini', '.cfg', '.conf',
+  '.properties', '.env', '.xml', '.csv', '.tsv', '.css', '.scss', '.less', '.js', '.mjs', '.cjs', '.ts',
+  '.tsx', '.jsx', '.py', '.java', '.go', '.rs', '.c', '.cpp', '.h', '.hpp', '.cs', '.php', '.rb', '.sql',
+  '.lua', '.dart', '.kt', '.swift', '.vue', '.svelte', '.gitignore', '.dockerfile',
+]);
+
+export function classifyFile(fp: string): FileKind {
+  const clean = String(fp || '').trim().toLowerCase();
+  const dot = clean.lastIndexOf('.');
+  const ext = dot >= 0 ? clean.slice(dot) : '';
+  if (ext === '.html' || ext === '.htm') return 'html';
+  if (IMAGE_EXTS.has(ext)) return 'image';
+  if (SCRIPT_EXTS.has(ext)) return 'script';
+  if (TEXT_CODE_EXTS.has(ext)) return 'textCode';
+  return 'binary';
+}
+
+export function FilePreviewPane({
+  filePath,
+  titleLabel,
+  onClose,
+}: {
+  filePath: string;
+  titleLabel: string;
+  onClose: () => void;
+}) {
+  const kind = useMemo(() => classifyFile(filePath), [filePath]);
+  const fileName = filePath.split(/[\\/]/).pop() || filePath;
+  const [imgUrl, setImgUrl] = useState<string | null>(null);
+  const [textData, setTextData] = useState<{ content?: string; size?: number; truncated?: boolean; error?: string } | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
+
+  useEffect(() => {
+    let alive = true;
+    setImgUrl(null);
+    setTextData(null);
+    if (kind === 'image') {
+      setLoading(true);
+      window.teaparty.readLocalImageDataUrl(filePath).then((u) => {
+        if (alive) {
+          setImgUrl(u);
+          setLoading(false);
+        }
+      });
+    } else if (kind === 'textCode' || kind === 'script') {
+      setLoading(true);
+      window.teaparty.readTextPreview(filePath).then((res) => {
+        if (alive) {
+          setTextData(res);
+          setLoading(false);
+        }
+      });
+    }
+    return () => {
+      alive = false;
+    };
+  }, [filePath, kind, reloadKey]);
+
+  const highlightedHtml = useMemo(() => {
+    if (!textData?.content) return '';
+    try {
+      const ext = (fileName.split('.').pop() || '').toLowerCase();
+      const langMap: Record<string, string> = {
+        js: 'javascript', mjs: 'javascript', cjs: 'javascript', jsx: 'javascript',
+        ts: 'typescript', tsx: 'typescript', py: 'python', ps1: 'powershell',
+        bat: 'dos', cmd: 'dos', sh: 'bash', yml: 'yaml', md: 'markdown',
+        properties: 'ini', cfg: 'ini', conf: 'ini', log: 'plaintext', txt: 'plaintext',
+      };
+      const lang = langMap[ext] || ext;
+      if (lang && hljs.getLanguage(lang)) {
+        return hljs.highlight(textData.content, { language: lang }).value;
+      }
+      return hljs.highlightAuto(textData.content.slice(0, 60000)).value;
+    } catch (_) {
+      return textData.content
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+    }
+  }, [textData?.content, fileName]);
+
+  return (
+    <div className="flex-1 liquid-glass rounded-2xl p-3 flex flex-col gap-2 min-h-0">
+      <div className="flex items-center justify-between border-b border-white/10 pb-2 gap-2">
+        <div className="flex items-center gap-2 text-xs font-bold text-cyan-300 truncate min-w-0">
+          {kind === 'html' ? (
+            <Globe size={15} className="shrink-0" />
+          ) : kind === 'image' ? (
+            <ImageIcon size={15} className="shrink-0" />
+          ) : (
+            <FileCode2 size={15} className="shrink-0" />
+          )}
+          <span className="truncate" title={filePath}>
+            {titleLabel}：{fileName}
+          </span>
+        </div>
+        <div className="flex items-center gap-1 shrink-0">
+          {(kind === 'textCode' || kind === 'script') && textData?.content && (
+            <button
+              onClick={() => {
+                navigator.clipboard.writeText(textData.content || '');
+                setCopied(true);
+                setTimeout(() => setCopied(false), 1600);
+              }}
+              title="复制全部文件内容"
+              className="flex items-center gap-1 px-2 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-[11px] text-slate-300 cursor-pointer"
+            >
+              {copied ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
+              <span>{copied ? '已复制' : '复制'}</span>
+            </button>
+          )}
+          <button
+            onClick={() => setReloadKey((k) => k + 1)}
+            title="刷新预览"
+            className="p-1 text-slate-300 hover:text-cyan-300 cursor-pointer"
+          >
+            <RefreshCw size={13} />
+          </button>
+          <button
+            onClick={() => window.teaparty.revealInFolder(filePath)}
+            title="打开所在目录"
+            className="p-1 text-slate-300 hover:text-emerald-300 cursor-pointer"
+          >
+            <FolderOpen size={14} />
+          </button>
+          {kind !== 'binary' && (
+            <button
+              onClick={() => window.teaparty.openPath(filePath)}
+              title={kind === 'html' ? '用外部浏览器打开' : '用系统默认程序打开'}
+              className="p-1 text-slate-300 hover:text-cyan-300 cursor-pointer"
+            >
+              <ExternalLink size={14} />
+            </button>
+          )}
+          <button
+            onClick={onClose}
+            title="关闭预览返回控制舱"
+            className="p-1 text-slate-300 hover:text-white cursor-pointer"
+          >
+            <X size={15} />
+          </button>
+        </div>
+      </div>
+
+      {kind === 'html' && (
+        <iframe
+          key={`${filePath}-${reloadKey}`}
+          src={`file:///${filePath.replace(/\\/g, '/')}`}
+          className="flex-1 w-full rounded-xl bg-white border border-white/15"
+          title="HTML Preview"
+        />
+      )}
+
+      {kind === 'image' && (
+        <div className="flex-1 rounded-xl bg-black/35 border border-white/10 flex items-center justify-center p-3 overflow-auto">
+          {loading ? (
+            <span className="text-xs text-slate-400">正在加载图片...</span>
+          ) : imgUrl ? (
+            <img src={imgUrl} alt={fileName} className="max-w-full max-h-full object-contain rounded-lg shadow-xl" />
+          ) : (
+            <span className="text-xs text-rose-300">图片加载失败或文件不存在</span>
+          )}
+        </div>
+      )}
+
+      {(kind === 'textCode' || kind === 'script') && (
+        <div className="flex-1 min-h-0 flex flex-col rounded-xl bg-[#070b16] border border-white/10 overflow-hidden">
+          {loading ? (
+            <div className="flex-1 flex items-center justify-center text-xs text-slate-400">正在读取文件内容...</div>
+          ) : textData?.error ? (
+            <div className="flex-1 flex items-center justify-center text-xs text-rose-300 px-4 text-center">
+              {textData.error}
+            </div>
+          ) : (
+            <>
+              <div className="px-3 py-1.5 bg-white/5 border-b border-white/10 flex items-center justify-between text-[10.5px] text-slate-400 font-mono">
+                <span className="truncate">{filePath}</span>
+                <span className="shrink-0 ml-2">
+                  {textData?.size != null ? `${(textData.size / 1024).toFixed(1)} KB` : ''}
+                  {textData?.truncated ? ' (仅预览前 512KB)' : ''}
+                </span>
+              </div>
+              <pre className="flex-1 overflow-auto p-3 text-[12px] leading-relaxed font-mono text-slate-200 select-text m-0">
+                <code dangerouslySetInnerHTML={{ __html: highlightedHtml }} />
+              </pre>
+            </>
+          )}
+        </div>
+      )}
+
+      {kind === 'binary' && (
+        <div className="flex-1 rounded-xl bg-black/30 border border-white/10 flex flex-col items-center justify-center gap-3 p-6 text-center">
+          <FileCode2 size={32} className="text-slate-400" />
+          <div className="text-xs text-slate-300 font-semibold break-all">{fileName}</div>
+          <div className="text-[11px] text-slate-400">该文件为二进制/压缩包格式，不支持文本预览</div>
+          <button
+            onClick={() => window.teaparty.revealInFolder(filePath)}
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-400/20 border border-emerald-400/45 text-emerald-200 text-xs cursor-pointer"
+          >
+            <FolderOpen size={14} /> 打开所在目录
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}

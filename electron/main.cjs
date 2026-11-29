@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, Menu, Notification } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -17,6 +17,275 @@ function getDataFile() {
   return path.join(dir, 'yijie_teaparty_v2_state.json');
 }
 
+function getUsageLedgerFile() {
+  const dir = path.join(app.getPath('userData'));
+  fs.mkdirSync(dir, { recursive: true });
+  return path.join(dir, 'yijie_usage_ledger.json');
+}
+
+function loadUsageLedger() {
+  try {
+    const fp = getUsageLedgerFile();
+    if (fs.existsSync(fp)) {
+      const parsed = JSON.parse(fs.readFileSync(fp, 'utf8'));
+      if (parsed && Array.isArray(parsed.records)) return parsed;
+    }
+  } catch (_) {}
+  return { records: [], rateLimits: {} };
+}
+
+function recordUsageEvent(engineType, agentId, modelName, tokensIn = 0, tokensOut = 0, rateLimitInfo = null) {
+  try {
+    const ledger = loadUsageLedger();
+    const now = Date.now();
+    const cutoff = now - 31 * 24 * 60 * 60 * 1000;
+    ledger.records = ledger.records.filter((r) => r && r.ts >= cutoff);
+    ledger.records.push({
+      ts: now,
+      engineType,
+      agentId,
+      modelName,
+      tokensIn: Number(tokensIn) || 0,
+      tokensOut: Number(tokensOut) || 0,
+    });
+    if (rateLimitInfo && typeof rateLimitInfo === 'object') {
+      ledger.rateLimits[engineType] = { ...rateLimitInfo, updatedAt: now };
+    }
+    fs.writeFileSync(getUsageLedgerFile(), JSON.stringify(ledger), 'utf8');
+  } catch (_) {}
+}
+
+function formatCountdown(isoOrSec) {
+  if (!isoOrSec) return '';
+  const ts = typeof isoOrSec === 'number' ? (isoOrSec > 1e12 ? isoOrSec : isoOrSec * 1000) : Date.parse(isoOrSec);
+  if (!ts || Number.isNaN(ts) || ts < 946684800000) return '';
+  const diff = ts - Date.now();
+  if (diff <= 0) return '即将刷新';
+  const mins = Math.floor(diff / 60000);
+  const days = Math.floor(mins / 1440);
+  const hours = Math.floor((mins % 1440) / 60);
+  const remMins = mins % 60;
+  if (days > 0) return `${days}天 ${hours}小时后刷新`;
+  if (hours > 0) return `${hours}小时 ${remMins}分钟后刷新`;
+  return `${Math.max(1, remMins)}分钟后刷新`;
+}
+
+async function fetchAntigravityOfficialQuota(agent, settings) {
+  const defaultAgy = path.join(os.homedir(), 'AppData', 'Local', 'agy', 'bin', 'agy.exe');
+  const agyExe =
+    settings?.agyPath && fs.existsSync(settings.agyPath)
+      ? settings.agyPath
+      : fs.existsSync(defaultAgy)
+        ? defaultAgy
+        : 'agy';
+
+  return new Promise((resolve) => {
+    execFile(
+      agyExe,
+      ['--output-format', 'json', '--print', '/usage'],
+      { timeout: 12000, windowsHide: true },
+      (err, stdout) => {
+        if (err || !stdout) {
+          return resolve({ hasQuota: true, error: '无法从 agy CLI 获取实时额度（请确认已登录）', officialUrl: 'https://antigravity.google/' });
+        }
+        try {
+          const parsed = JSON.parse(String(stdout).trim());
+          const groups = parsed?.command?.data?.groups || [];
+          const is3p = /claude|gpt/i.test(agent?.modelName || '');
+          const picked =
+            groups.find((g) => (is3p ? /claude|gpt/i.test(g.name) : /gemini/i.test(g.name))) || groups[0];
+          const buckets = picked?.buckets || [];
+          const items = buckets.map((b) => {
+            const pct = Math.max(0, Math.min(100, Math.round((Number(b.remaining_fraction) || 0) * 100)));
+            return {
+              id: b.id || b.window,
+              label: b.window === '5h' ? '每 5 小时剩余额度' : b.window === 'weekly' ? '每周剩余额度' : b.name,
+              remainingPct: pct,
+              resetText: formatCountdown(b.reset_time),
+              color: b.window === '5h' ? '#00f0ff' : '#a855f7',
+            };
+          });
+          resolve({
+            hasQuota: true,
+            planLabel: picked?.name || 'Antigravity',
+            items,
+            officialUrl: 'https://antigravity.google/',
+          });
+        } catch (e) {
+          resolve({ hasQuota: true, error: '解析 Antigravity 额度数据失败', officialUrl: 'https://antigravity.google/' });
+        }
+      }
+    );
+  });
+}
+
+async function fetchCodexOfficialQuota(settings) {
+  const codexExe = settings?.codexPath || 'codex';
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+    let child;
+    try {
+      child = spawn(codexExe, ['app-server'], { shell: process.platform === 'win32', windowsHide: true });
+    } catch (e) {
+      return finish({ hasQuota: true, error: '无法启动 codex app-server', officialUrl: 'https://chatgpt.com/codex/settings/usage' });
+    }
+    const timer = setTimeout(() => {
+      try { child.kill(); } catch (_) {}
+      finish({ hasQuota: true, error: '获取 Codex 官方额度超时', officialUrl: 'https://chatgpt.com/codex/settings/usage' });
+    }, 8000);
+
+    let buf = '';
+    const send = (obj) => {
+      try { child.stdin.write(JSON.stringify(obj) + '\n'); } catch (_) {}
+    };
+    child.stdout.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      const lines = buf.split(/\r?\n/);
+      buf = lines.pop() || '';
+      for (const l of lines) {
+        if (!l.trim() || !l.trim().startsWith('{')) continue;
+        try {
+          const msg = JSON.parse(l);
+          if (msg.id === 1) {
+            send({ jsonrpc: '2.0', method: 'initialized', params: {} });
+            send({ jsonrpc: '2.0', id: 2, method: 'account/rateLimits/read', params: {} });
+          } else if (msg.id === 2) {
+            clearTimeout(timer);
+            try { child.kill(); } catch (_) {}
+            const rl = msg?.result?.rateLimits;
+            if (!rl) {
+              return finish({ hasQuota: true, error: '未获取到 Codex 套餐额度', officialUrl: 'https://chatgpt.com/codex/settings/usage' });
+            }
+            const items = [];
+            if (rl.primary) {
+              const rem = Math.max(0, Math.min(100, Math.round(100 - (Number(rl.primary.usedPercent) || 0))));
+              items.push({
+                id: 'codex-5h',
+                label: '每 5 小时剩余额度',
+                remainingPct: rem,
+                resetText: formatCountdown(rl.primary.resetsAt),
+                color: '#00f0ff',
+              });
+            }
+            if (rl.secondary) {
+              const rem = Math.max(0, Math.min(100, Math.round(100 - (Number(rl.secondary.usedPercent) || 0))));
+              items.push({
+                id: 'codex-week',
+                label: '每周剩余额度',
+                remainingPct: rem,
+                resetText: formatCountdown(rl.secondary.resetsAt),
+                color: '#a855f7',
+              });
+            }
+            const plan = rl.planType ? `ChatGPT ${String(rl.planType).toUpperCase()}` : 'Codex';
+            finish({
+              hasQuota: true,
+              planLabel: plan,
+              items,
+              officialUrl: 'https://chatgpt.com/codex/settings/usage',
+            });
+          }
+        } catch (_) {}
+      }
+    });
+    child.on('error', () => {
+      clearTimeout(timer);
+      finish({ hasQuota: true, error: '无法调用 codex CLI', officialUrl: 'https://chatgpt.com/codex/settings/usage' });
+    });
+    send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { clientInfo: { name: 'yijie-teaparty', version: '2.4.0' } } });
+  });
+}
+
+async function fetchOpenCodeGoOfficialQuota(agent) {
+  const apiKey = String(agent?.apiKey || '').trim();
+  if (!apiKey) {
+    return { hasQuota: true, error: '尚未填写 OpenCode GO API Key', officialUrl: 'https://opencode.ai/zen' };
+  }
+  const base = String(agent?.baseUrl || 'https://opencode.ai/zen/go/v1').trim().replace(/\/+$/, '');
+  const candidates = Array.from(
+    new Set([
+      `${base.replace(/\/chat\/completions$/, '')}/usage`,
+      'https://opencode.ai/zen/go/v1/usage',
+      'https://opencode.ai/inference/go/v1/usage',
+    ])
+  );
+  for (const url of candidates) {
+    try {
+      const resp = await fetch(url, {
+        headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
+      });
+      if (!resp.ok) continue;
+      const json = await resp.json();
+      const d = json?.usage || json?.data?.usage || json?.data || json;
+      if (d && (d.rolling || d.weekly || d.monthly)) {
+        const items = [];
+        if (d.rolling) {
+          const used = Number(d.rolling.percent) || 0;
+          items.push({
+            id: 'oc-5h',
+            label: '每 5 小时剩余额度',
+            remainingPct: Math.max(0, Math.min(100, Math.round(100 - used))),
+            usedPct: Math.round(used),
+            resetText: formatCountdown(d.rolling.resetsAt),
+            color: '#00f0ff',
+          });
+        }
+        if (d.weekly) {
+          const used = Number(d.weekly.percent) || 0;
+          items.push({
+            id: 'oc-week',
+            label: '每周剩余额度',
+            remainingPct: Math.max(0, Math.min(100, Math.round(100 - used))),
+            usedPct: Math.round(used),
+            resetText: formatCountdown(d.weekly.resetsAt),
+            color: '#a855f7',
+          });
+        }
+        if (d.monthly) {
+          const used = Number(d.monthly.percent) || 0;
+          items.push({
+            id: 'oc-month',
+            label: '每月剩余额度',
+            remainingPct: Math.max(0, Math.min(100, Math.round(100 - used))),
+            usedPct: Math.round(used),
+            resetText: formatCountdown(d.monthly.resetsAt),
+            color: '#10f5a0',
+          });
+        }
+        return {
+          hasQuota: true,
+          planLabel: 'OpenCode GO',
+          items,
+          officialUrl: 'https://opencode.ai/zen',
+        };
+      }
+    } catch (_) {}
+  }
+  return { hasQuota: true, error: '未能从 OpenCode GO 接口拉取到实时额度', officialUrl: 'https://opencode.ai/zen' };
+}
+
+async function computeQuotaSnapshot(agent, settings) {
+  const engineType = agent?.engineType;
+  if (engineType === 'antigravity') return await fetchAntigravityOfficialQuota(agent, settings);
+  if (engineType === 'codex') return await fetchCodexOfficialQuota(settings);
+  if (engineType === 'dshOpenCode') return await fetchOpenCodeGoOfficialQuota(agent);
+  if (engineType === 'claudeCode') {
+    return {
+      hasQuota: true,
+      planLabel: 'Claude Code',
+      items: [],
+      error: '请点击右上角直达 Claude 官网查看实时 5 小时 / 周额度',
+      officialUrl: 'https://claude.ai/settings/usage',
+    };
+  }
+  return { hasQuota: false };
+}
+
 function getLegacyFlutterStateFile() {
   const appData = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
   return path.join(appData, 'com.yijie', 'yijie_teaparty', 'yijie_teaparty_state.json');
@@ -33,6 +302,7 @@ function createWindow() {
     backgroundColor: '#060a16',
     hasShadow: true,
     roundedCorners: true,
+    icon: path.join(__dirname, '..', 'build', 'icon.ico'),
     title: '异界茶话会',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -247,12 +517,82 @@ ipcMain.handle('fs:readImageDataUrl', async (_ev, filePath) => {
           ? 'image/webp'
           : ext === '.gif'
             ? 'image/gif'
-            : 'image/png';
+            : ext === '.svg'
+              ? 'image/svg+xml'
+              : 'image/png';
     const b64 = fs.readFileSync(filePath).toString('base64');
     return `data:${mime};base64,${b64}`;
   } catch (_) {
     return null;
   }
+});
+
+ipcMain.handle('fs:readTextPreview', async (_ev, filePath) => {
+  try {
+    if (!filePath) return { error: '路径为空' };
+    let clean = String(filePath).trim();
+    if (clean.startsWith('file:///')) {
+      try {
+        clean = decodeURIComponent(clean.slice(8)).replace(/\//g, '\\');
+      } catch (_) {
+        clean = clean.slice(8).replace(/\//g, '\\');
+      }
+    }
+    if (!fs.existsSync(clean)) return { error: '文件不存在' };
+    const stat = fs.statSync(clean);
+    if (stat.isDirectory()) return { error: '这是一个文件夹，请点击「打开目录」查看' };
+    const maxBytes = 512 * 1024;
+    const truncated = stat.size > maxBytes;
+    const buf = Buffer.alloc(Math.min(stat.size, maxBytes));
+    const fd = fs.openSync(clean, 'r');
+    fs.readSync(fd, buf, 0, buf.length, 0);
+    fs.closeSync(fd);
+    return {
+      content: buf.toString('utf8'),
+      size: stat.size,
+      truncated,
+      ext: path.extname(clean).toLowerCase(),
+    };
+  } catch (e) {
+    return { error: String(e?.message || e) };
+  }
+});
+
+ipcMain.handle('fs:exportMarkdown', async (_ev, { defaultName, content }) => {
+  try {
+    const res = await dialog.showSaveDialog(mainWindow, {
+      defaultPath: `${defaultName || '茶话会纪要'}.md`,
+      filters: [{ name: 'Markdown 文档', extensions: ['md'] }],
+    });
+    if (res.canceled || !res.filePath) return { canceled: true };
+    fs.writeFileSync(res.filePath, String(content || ''), 'utf8');
+    return { filePath: res.filePath };
+  } catch (e) {
+    return { error: String(e?.message || e) };
+  }
+});
+
+ipcMain.handle('app:notify', (_ev, { title, body }) => {
+  try {
+    if (!mainWindow || mainWindow.isFocused()) return false;
+    if (Notification.isSupported()) {
+      const n = new Notification({
+        title: String(title || '异界茶话会'),
+        body: String(body || ''),
+        icon: path.join(__dirname, '..', 'build', 'icon.ico'),
+      });
+      n.on('click', () => {
+        if (mainWindow) {
+          if (mainWindow.isMinimized()) mainWindow.restore();
+          mainWindow.show();
+          mainWindow.focus();
+        }
+      });
+      n.show();
+      return true;
+    }
+  } catch (_) {}
+  return false;
 });
 
 ipcMain.handle('api:fetchModels', async (_ev, { baseUrl, apiKey }) => {
@@ -336,6 +676,143 @@ ipcMain.handle('skills:scan', (_ev, dirs) => {
 
 ipcMain.handle('dsh:listProfiles', () => {
   return listDshProfiles();
+});
+
+ipcMain.handle('agent:getQuota', async (_ev, { agent, settings }) => {
+  return await computeQuotaSnapshot(agent, settings);
+});
+
+// ==================== 官方账号一键检测 / 安装 / 登录 IPC ====================
+function checkCmdVersion(exe, args = ['--version']) {
+  return new Promise((resolve) => {
+    execFile(exe, args, { timeout: 6000, shell: process.platform === 'win32', windowsHide: true }, (err, stdout, stderr) => {
+      if (err) return resolve({ installed: false, version: '' });
+      const txt = String(stdout || stderr || '').trim().split(/\r?\n/)[0] || '';
+      resolve({ installed: true, version: txt.slice(0, 60) });
+    });
+  });
+}
+
+ipcMain.handle('auth:checkEngines', async (_ev, settings) => {
+  const defaultAgy = path.join(os.homedir(), 'AppData', 'Local', 'agy', 'bin', 'agy.exe');
+  const agyExe =
+    settings?.agyPath && fs.existsSync(settings.agyPath)
+      ? settings.agyPath
+      : fs.existsSync(defaultAgy)
+        ? defaultAgy
+        : 'agy';
+  const codexExe = settings?.codexPath || 'codex';
+  const claudeExe = settings?.claudePath || 'claude';
+  const dshExe = settings?.dshPath || 'dsh';
+
+  const [agyVer, codexVer, claudeVer, dshVer] = await Promise.all([
+    checkCmdVersion(agyExe, ['--version']),
+    checkCmdVersion(codexExe, ['--version']),
+    checkCmdVersion(claudeExe, ['--version']),
+    checkCmdVersion(dshExe, ['--version']),
+  ]);
+
+  // 检测登录态（纯本地状态文件存在性检测，不读取或暴露任何凭证内容）
+  const agyLoggedIn =
+    agyVer.installed &&
+    (fs.existsSync(path.join(os.homedir(), '.gemini', 'antigravity')) ||
+      fs.existsSync(path.join(os.homedir(), 'AppData', 'Roaming', 'Antigravity')) ||
+      fs.existsSync(path.join(os.homedir(), '.config', 'agy')));
+
+  const codexLoggedIn =
+    codexVer.installed &&
+    (fs.existsSync(path.join(os.homedir(), '.codex', 'auth.json')) ||
+      fs.existsSync(path.join(os.homedir(), '.codex', 'config.toml')));
+
+  const claudeLoggedIn =
+    claudeVer.installed &&
+    (fs.existsSync(path.join(os.homedir(), '.claude.json')) ||
+      fs.existsSync(path.join(os.homedir(), '.claude', '.credentials.json')) ||
+      fs.existsSync(path.join(os.homedir(), '.claude', 'settings.json')));
+
+  return {
+    antigravity: {
+      installed: agyVer.installed,
+      version: agyVer.version,
+      loggedIn: agyLoggedIn,
+    },
+    codex: {
+      installed: codexVer.installed,
+      version: codexVer.version,
+      loggedIn: codexLoggedIn,
+    },
+    claudeCode: {
+      installed: claudeVer.installed,
+      version: claudeVer.version,
+      loggedIn: claudeLoggedIn,
+    },
+    dsh: {
+      installed: dshVer.installed,
+      version: dshVer.version,
+      profilesCount: listDshProfiles().length,
+    },
+  };
+});
+
+ipcMain.handle('auth:installEngine', (_ev, engine) => {
+  return new Promise((resolve) => {
+    let cmd = '';
+    if (engine === 'antigravity') {
+      cmd = 'irm https://antigravity.google/cli/install.ps1 | iex';
+    } else if (engine === 'codex') {
+      cmd = 'npm install -g @openai/codex';
+    } else if (engine === 'claudeCode') {
+      cmd = 'npm install -g @anthropic-ai/claude-code';
+    } else {
+      return resolve({ ok: false, message: '暂不支持自动安装该引擎' });
+    }
+    execFile(
+      'powershell',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', cmd],
+      { timeout: 180000, maxBuffer: 4 * 1024 * 1024, windowsHide: true },
+      (err, stdout, stderr) => {
+        if (err) {
+          resolve({ ok: false, message: (stderr || stdout || err.message || '安装失败').slice(0, 500) });
+        } else {
+          resolve({ ok: true, message: '安装完成！请点击「登录官方账号」完成浏览器授权。' });
+        }
+      }
+    );
+  });
+});
+
+ipcMain.handle('auth:loginEngine', (_ev, { engine, settings }) => {
+  try {
+    const defaultAgy = path.join(os.homedir(), 'AppData', 'Local', 'agy', 'bin', 'agy.exe');
+    const agyExe =
+      settings?.agyPath && fs.existsSync(settings.agyPath)
+        ? settings.agyPath
+        : fs.existsSync(defaultAgy)
+          ? defaultAgy
+          : 'agy';
+    const codexExe = settings?.codexPath || 'codex';
+    const claudeExe = settings?.claudePath || 'claude';
+
+    let psCmd = '';
+    if (engine === 'antigravity') {
+      psCmd = `Write-Host '正在启动 Antigravity 官方账号登录（将自动打开浏览器）...' -ForegroundColor Cyan; & "${agyExe}"; Write-Host '授权完成后可关闭此窗口，回到《异界茶话会》点击刷新状态即可。' -ForegroundColor Green`;
+    } else if (engine === 'codex') {
+      psCmd = `Write-Host '正在启动 ChatGPT / Codex 官方账号登录（将自动打开浏览器）...' -ForegroundColor Green; & "${codexExe}" login; Write-Host '授权完成后可关闭此窗口，回到《异界茶话会》点击刷新状态即可。' -ForegroundColor Cyan`;
+    } else if (engine === 'claudeCode') {
+      psCmd = `Write-Host '正在启动 Claude Code 官方账号登录（将自动打开浏览器授权 Claude Pro/Max）...' -ForegroundColor Magenta; & "${claudeExe}"; Write-Host '授权完成后可关闭此窗口，回到《异界茶话会》点击刷新状态即可。' -ForegroundColor Green`;
+    } else {
+      return { ok: false, message: '未知引擎' };
+    }
+
+    spawn('powershell', ['-NoProfile', '-NoExit', '-Command', psCmd], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: false,
+    }).unref();
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, message: String(e?.message || e) };
+  }
 });
 
 // ==================== 技能工具定义与执行 ====================
@@ -829,6 +1306,7 @@ function buildIdentityHeader(agent, group, groupMembers, settings) {
     `【本群成员】人类用户：${userName}（请直接称呼对方为「${userName}」或「你」）；你的 AI 队友：${others || '无'}。\n` +
     `【群聊名称】${group.name}（模式：${group.collaborationMode}）\n` +
     `【当前本地实时时间】${nowStr}${tz ? ` (${tz})` : ''}\n` +
+    `${group.memorySummary ? `【本群早期对话压缩记忆摘要】\n${group.memorySummary}\n` : ''}` +
     `【命名规范】编写程序、起项目名/游戏名/文件名时，请严格贴合用户需求本身的主题与常规命名，切勿把聊天软件名或角色头衔里的词汇混入项目或代码中。`
   );
 }
@@ -936,20 +1414,24 @@ ipcMain.handle('agent:runTurn', async (_ev, payload) => {
     : extraDirective;
 
   try {
+    let out = '';
     if (engine === 'antigravity') {
-      return await runAntigravityCli(turnId, agent, group, groupMembers, effectiveHistory, effectiveDirective, settings);
+      out = await runAntigravityCli(turnId, agent, group, groupMembers, effectiveHistory, effectiveDirective, settings);
+    } else if (engine === 'codex') {
+      out = await runCodexCli(turnId, agent, group, groupMembers, effectiveHistory, effectiveDirective, settings);
+    } else if (engine === 'claudeCode') {
+      out = await runClaudeCodeCli(turnId, agent, group, groupMembers, effectiveHistory, effectiveDirective, settings);
+    } else if (engine === 'dshOpenCode' || engine === 'customApi') {
+      out = await runOpenAiCompatible(turnId, agent, group, groupMembers, effectiveHistory, effectiveDirective, settings);
+    } else if (engine === 'dshCli') {
+      out = await runDshCli(turnId, agent, group, groupMembers, effectiveHistory, effectiveDirective, settings);
+    } else {
+      emitEvent({ turnId, type: 'error', message: `未知引擎类型: ${engine}` });
+      return '';
     }
-    if (engine === 'codex') {
-      return await runCodexCli(turnId, agent, group, groupMembers, effectiveHistory, effectiveDirective, settings);
-    }
-    if (engine === 'dshOpenCode' || engine === 'customApi') {
-      return await runOpenAiCompatible(turnId, agent, group, groupMembers, effectiveHistory, effectiveDirective, settings);
-    }
-    if (engine === 'dshCli') {
-      return await runDshCli(turnId, agent, group, groupMembers, effectiveHistory, effectiveDirective, settings);
-    }
-    emitEvent({ turnId, type: 'error', message: `未知引擎类型: ${engine}` });
-    return '';
+    const approxTokens = Math.max(100, Math.round((String(out || '').length || 120) * 1.3));
+    recordUsageEvent(engine, agent.id, agent.modelName, Math.round(approxTokens * 0.6), approxTokens);
+    return out;
   } catch (e) {
     emitEvent({ turnId, type: 'error', message: String(e?.message || e) });
     return '';
@@ -1448,6 +1930,19 @@ async function runOpenAiCompatible(turnId, agent, group, groupMembers, history, 
         return fullText;
       }
 
+      // 捕获官方 API 返回的真实限额响应头（若服务端提供）
+      try {
+        const rl = {};
+        for (const [k, v] of resp.headers.entries()) {
+          if (/ratelimit|quota|opencode.*(limit|remain|reset)/i.test(k)) {
+            rl[k] = v;
+          }
+        }
+        if (Object.keys(rl).length > 0) {
+          recordUsageEvent(agent.engineType, agent.id, agent.modelName, 0, 0, rl);
+        }
+      } catch (_) {}
+
       const reader = resp.body.getReader();
       const decoder = new TextDecoder();
       let sseBuf = '';
@@ -1569,6 +2064,111 @@ async function runOpenAiCompatible(turnId, agent, group, groupMembers, history, 
   } finally {
     activeAbortControllers.delete(ac);
   }
+}
+
+// 5. Claude Code CLI (Claude Pro / Max 官方会员直连)
+function runClaudeCodeCli(turnId, agent, group, groupMembers, history, extraDirective, settings) {
+  return new Promise((resolve) => {
+    emitEvent({ turnId, type: 'status', text: '正在连接 Claude Code 官方会员运行时...' });
+    const prompt = composeContextPrompt(agent, group, groupMembers, history, extraDirective, settings);
+    const exe = settings?.claudePath || 'claude';
+    const isReadOnly = group.collaborationMode === 'normalChat' || agent.permissionPolicy === 'readOnly';
+
+    const args = ['-p', '--output-format', 'stream-json', '--verbose'];
+    if (agent.modelName && agent.modelName.trim()) {
+      args.push('--model', agent.modelName.trim());
+    }
+    if (isReadOnly) {
+      args.push('--permission-mode', 'plan');
+    } else {
+      args.push('--permission-mode', 'bypassPermissions');
+    }
+
+    const child = spawn(exe, args, {
+      cwd: group.workspacePath && fs.existsSync(group.workspacePath) ? group.workspacePath : undefined,
+      shell: process.platform === 'win32',
+      windowsHide: true,
+    });
+    activeChildren.add(child);
+    child.stdin.write(prompt);
+    child.stdin.end();
+
+    let fullText = '';
+    let buf = '';
+    let stderr = '';
+
+    child.stdout.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      const lines = buf.split(/\r?\n/);
+      buf = lines.pop() || '';
+      for (const line of lines) {
+        const t = line.trim();
+        if (!t || !t.startsWith('{')) continue;
+        try {
+          const obj = JSON.parse(t);
+          if (obj.type === 'assistant' && Array.isArray(obj.message?.content)) {
+            for (const part of obj.message.content) {
+              if (part.type === 'thinking' && part.thinking) {
+                emitEvent({ turnId, type: 'thought', delta: `${part.thinking}\n` });
+              } else if (part.type === 'text' && part.text) {
+                fullText += part.text;
+                emitEvent({ turnId, type: 'text', delta: part.text });
+              } else if (part.type === 'tool_use') {
+                const name = part.name || 'claude_tool';
+                const inp = part.input || {};
+                const summary =
+                  name === 'WebSearch'
+                    ? `Claude 联网搜索：${inp.query || ''}`
+                    : name === 'WebFetch'
+                      ? `Claude 抓取网页：${inp.url || ''}`
+                      : name === 'Read'
+                        ? `读取文件：${inp.file_path || ''}`
+                        : name === 'Bash'
+                          ? `执行命令：${inp.command || ''}`
+                          : name === 'Edit' || name === 'Write'
+                            ? `编辑文件：${inp.file_path || ''}`
+                            : `Claude 技能：${name}`;
+                emitEvent({
+                  turnId,
+                  type: 'tool_start',
+                  record: {
+                    id: part.id || crypto.randomUUID(),
+                    toolName: name,
+                    category: /Web/i.test(name) ? 'browser' : /Read|Edit|Write|Glob|Grep/i.test(name) ? 'fs' : 'shell',
+                    summary,
+                    argumentsText: JSON.stringify(inp, null, 2),
+                    status: 'success',
+                  },
+                });
+              }
+            }
+          } else if (obj.type === 'result') {
+            if (!fullText.trim() && typeof obj.result === 'string' && obj.result.trim()) {
+              fullText = obj.result;
+              emitEvent({ turnId, type: 'text', delta: fullText });
+            }
+            if (obj.is_error && obj.result) {
+              emitEvent({ turnId, type: 'error', message: `Claude Code 错误：${obj.result}` });
+            }
+          }
+        } catch (_) {}
+      }
+    });
+
+    child.stderr.on('data', (d) => (stderr += d.toString('utf8')));
+    child.on('error', (err) => {
+      activeChildren.delete(child);
+      emitEvent({ turnId, type: 'error', message: `无法调用 Claude Code CLI：${err.message}` });
+      resolve(fullText);
+    });
+    child.on('close', (code) => {
+      activeChildren.delete(child);
+      if (code !== 0 && !fullText.trim() && stderr.trim()) {
+        emitEvent({ turnId, type: 'error', message: `Claude Code 退出 (${code})：${stderr.trim().slice(0, 600)}` });
+      }
+      resolve(fullText);
+    });
+  });
 }
 
 // 4. 本机 DeepSeek Harness (dsh headless) CLI 桥接

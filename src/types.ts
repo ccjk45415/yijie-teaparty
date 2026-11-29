@@ -1,9 +1,9 @@
 import type { AppLanguage } from './i18n';
 
-export const APP_VERSION = '2.3.1';
+export const APP_VERSION = '2.4.0';
 export const GITHUB_REPO = 'ccjk45415/yijie-teaparty';
 
-export type AgentEngineType = 'antigravity' | 'codex' | 'dshOpenCode' | 'customApi' | 'dshCli';
+export type AgentEngineType = 'antigravity' | 'codex' | 'claudeCode' | 'dshOpenCode' | 'customApi' | 'dshCli';
 export type ThinkingStrength = 'minimal' | 'low' | 'medium' | 'high' | 'max';
 export type CollaborationMode = 'normalChat' | 'freeChat' | 'orchestrated' | 'relay';
 export type PermissionPolicy = 'readOnly' | 'askOnWrite' | 'autoRun';
@@ -57,6 +57,19 @@ export const ENGINE_META: Record<
       'gpt-reserve',
       'codex-auto-review',
       'o3',
+    ],
+  },
+  claudeCode: {
+    label: 'Claude Code (官方会员)',
+    shortTag: 'CLAUDE',
+    models: [
+      'claude-sonnet-4-6',
+      'claude-opus-4-6',
+      'claude-sonnet-4-5',
+      'claude-opus-4-5',
+      'claude-haiku-4-5',
+      'sonnet',
+      'opus',
     ],
   },
   dshOpenCode: {
@@ -232,6 +245,8 @@ export interface ChatGroup {
   workspacePath: string;
   collaborationMode: CollaborationMode;
   goldfishReview?: boolean;
+  memorySummary?: string;
+  memoryCompressedCount?: number;
   leaderAgentId: string;
   memberAgentIds: string[];
   maxAutoTurns: number;
@@ -252,11 +267,14 @@ export interface AppSettings {
   pythonPath: string;
   agyPath: string;
   codexPath: string;
+  claudePath?: string;
   dshPath: string;
   userName: string;
+  onboardingDone?: boolean;
   maxToolRounds?: number;
   orchestrateAutoRework?: boolean;
   orchestrateMaxReworkRounds?: number;
+  interjectMode?: 'queue' | 'interrupt';
   githubRepo?: string;
   lastUpdateCheckAt?: number;
   mcpServers?: McpServerConfig[];
@@ -289,80 +307,19 @@ export interface UpdateCheckResult {
 
 export function createSeedState(): AppStateData {
   const now = new Date().toISOString();
-  const defaultSkills: SkillFlags = {
-    fileSystem: true,
-    terminal: true,
-    browser: true,
-    desktopControl: true,
-    adb: true,
-    codeSearch: true,
-    webFetch: true,
-    gitTools: true,
-    systemClipboard: true,
-    mcpPlugins: true,
-    localSkills: true,
-  };
-  const agy: AgentProfile = {
-    id: 'agent-agy',
-    name: 'Antigravity',
-    roleTitle: '架构与全栈规划',
-    accentColorValue: 0xff00f0ff,
-    engineType: 'antigravity',
-    modelName: 'gemini-4-neon-medium',
-    modelPresets: ENGINE_META.antigravity.models,
-    thinkingStrength: 'medium',
-    systemPrompt: '你是 Antigravity，擅长全局架构设计、任务拆解与跨工具协同。',
-    baseUrl: '',
-    apiKey: '',
-    dshProfile: 'desktop',
-    skills: { ...defaultSkills },
-    permissionPolicy: 'askOnWrite',
-  };
-  const codex: AgentProfile = {
-    id: 'agent-codex',
-    name: 'Codex',
-    roleTitle: '工程实现与代码执行',
-    accentColorValue: 0xff10f5a0,
-    engineType: 'codex',
-    modelName: 'gpt-6.1-terra',
-    modelPresets: ENGINE_META.codex.models,
-    thinkingStrength: 'medium',
-    systemPrompt: '你是 Codex，擅长高质量代码编写、排查 Bug 与命令执行。',
-    baseUrl: '',
-    apiKey: '',
-    dshProfile: 'desktop',
-    skills: { ...defaultSkills },
-    permissionPolicy: 'askOnWrite',
-  };
-  const dsh: AgentProfile = {
-    id: 'agent-dsh',
-    name: 'OpenCode GO',
-    roleTitle: '深度推理与代码审查',
-    accentColorValue: 0xffa855f7,
-    engineType: 'dshOpenCode',
-    modelName: 'deepseek-v4.1-flash',
-    modelPresets: ENGINE_META.dshOpenCode.models,
-    thinkingStrength: 'medium',
-    systemPrompt: '你是深度推理与审查参谋，擅长逻辑拆解、创意脑暴与代码审查。',
-    baseUrl: 'https://opencode.ai/zen/go/v1',
-    apiKey: '',
-    dshProfile: 'desktop',
-    skills: { ...defaultSkills },
-    permissionPolicy: 'askOnWrite',
-  };
   const g: ChatGroup = {
     id: 'group-core',
     name: '核心协作群',
-    description: 'Antigravity × Codex × OpenCode GO 联合协作主场',
+    description: '多智能体协作主场 · 支持 Antigravity / Codex / Claude Code / OpenCode GO / 自定义 API',
     workspacePath: '',
     collaborationMode: 'normalChat',
-    leaderAgentId: agy.id,
-    memberAgentIds: [agy.id, codex.id, dsh.id],
+    leaderAgentId: '',
+    memberAgentIds: [],
     maxAutoTurns: 6,
     createdAt: now,
   };
   return {
-    agents: [agy, codex, dsh],
+    agents: [],
     groups: [g],
     messagesByGroup: {
       [g.id]: [
@@ -373,7 +330,7 @@ export function createSeedState(): AppStateData {
           senderId: 'system',
           senderName: '茶话会中枢',
           content:
-            '✨ 欢迎来到 **《异界茶话会》v2.1（Electron 液态玻璃开源版）**！\n\n- 支持 **Antigravity、Codex、OpenCode GO、任意自定义 OpenAI API** 多智能体同台协作。\n- 右键左侧群组可单独切换 **普通聊天 / 自由茶话 / 主控分工 / 接力互审**。',
+            '✨ 欢迎来到 **《异界茶话会》**！\n\n1. 点击左下角 **齿轮设置 →「账号与引擎」**，一键安装并登录你的 **Antigravity / Codex / Claude Code** 官方会员账号；\n2. 点击左下角 **「召唤 AI」**（或右侧控制舱 `+` 号），创建你的第一位 AI 伙伴并配置头像、引擎与人设；\n3. 创建完成后，即可在群里自由聊天、协作写代码、联网搜索或使用 MCP 插件与本地技能！',
           timestamp: now,
         },
       ],
@@ -393,11 +350,14 @@ export function createSeedState(): AppStateData {
       pythonPath: 'python',
       agyPath: 'agy',
       codexPath: 'codex',
+      claudePath: 'claude',
       dshPath: 'dsh',
       userName: '用户',
+      onboardingDone: false,
       maxToolRounds: 20,
       orchestrateAutoRework: false,
       orchestrateMaxReworkRounds: 3,
+      interjectMode: 'queue',
       githubRepo: GITHUB_REPO,
       mcpServers: [],
       skillDirs: ['~/.dsh/skills', '~/.gemini/config/skills', '~/.yijie_teaparty/skills', '~/.claude/skills'],
@@ -423,6 +383,11 @@ declare global {
       openPath: (target: string) => Promise<void>;
       revealInFolder: (target: string) => Promise<void>;
       readLocalImageDataUrl: (filePath: string) => Promise<string | null>;
+      readTextPreview: (
+        filePath: string
+      ) => Promise<{ content?: string; size?: number; truncated?: boolean; ext?: string; error?: string }>;
+      exportMarkdown: (defaultName: string, content: string) => Promise<{ filePath?: string; canceled?: boolean; error?: string }>;
+      sendNotification: (title: string, body: string) => Promise<boolean>;
       fetchApiModels: (baseUrl: string, apiKey: string) => Promise<{ models?: string[]; error?: string }>;
       checkUpdate: (repo?: string) => Promise<UpdateCheckResult>;
       getAppVersion: () => Promise<string>;
@@ -430,6 +395,21 @@ declare global {
       getMcpStatuses: (servers: McpServerConfig[]) => Promise<McpServerStatus[]>;
       scanLocalSkills: (dirs?: string[]) => Promise<LocalSkillItem[]>;
       listDshProfiles: () => Promise<string[]>;
+      checkEnginesStatus: (settings?: AppSettings) => Promise<{
+        antigravity: { installed: boolean; version: string; loggedIn: boolean };
+        codex: { installed: boolean; version: string; loggedIn: boolean };
+        claudeCode: { installed: boolean; version: string; loggedIn: boolean };
+        dsh: { installed: boolean; version: string; profilesCount: number };
+      }>;
+      installEngine: (engine: 'antigravity' | 'codex' | 'claudeCode') => Promise<{ ok: boolean; message?: string }>;
+      loginEngine: (engine: 'antigravity' | 'codex' | 'claudeCode', settings?: AppSettings) => Promise<{ ok: boolean; message?: string }>;
+      getAgentQuota: (agent: AgentProfile, settings?: AppSettings) => Promise<{
+        hasQuota: boolean;
+        planLabel?: string;
+        items?: { id: string; label: string; remainingPct: number; usedPct?: number; resetText?: string; color: string }[];
+        error?: string;
+        officialUrl?: string;
+      }>;
       runAgentTurn: (payload: any) => Promise<string>;
       cancelAllAgents: () => Promise<boolean>;
       resolveToolApproval: (id: string, approved: boolean) => Promise<boolean>;

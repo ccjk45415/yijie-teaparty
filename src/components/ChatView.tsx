@@ -23,7 +23,13 @@ import {
   Terminal,
   FileCode2,
   Star,
+  Search,
+  Archive,
+  Download,
+  ExternalLink,
+  Eye,
 } from 'lucide-react';
+import { classifyFile } from './FilePreviewPane';
 import {
   AgentProfile,
   argbToHex,
@@ -138,10 +144,35 @@ function MarkdownBlock({
 
   useEffect(() => {
     if (!ref.current) return;
-    ref.current.querySelectorAll('pre code').forEach((el) => {
+    ref.current.querySelectorAll('pre').forEach((pre) => {
+      const code = pre.querySelector('code');
+      if (!code) return;
       try {
-        hljs.highlightElement(el as HTMLElement);
+        hljs.highlightElement(code as HTMLElement);
       } catch (_) {}
+      if (!pre.querySelector('.code-header')) {
+        const cls = code.className || '';
+        const langMatch = cls.match(/language-([a-zA-Z0-9_+-]+)/);
+        const langName = langMatch ? langMatch[1] : 'code';
+        const header = document.createElement('div');
+        header.className = 'code-header';
+        const title = document.createElement('span');
+        title.textContent = langName;
+        const btn = document.createElement('button');
+        btn.className = 'code-copy-btn';
+        btn.textContent = '复制代码';
+        btn.onclick = (ev) => {
+          ev.stopPropagation();
+          navigator.clipboard.writeText(code.textContent || '');
+          btn.textContent = '✓ 已复制';
+          setTimeout(() => {
+            btn.textContent = '复制代码';
+          }, 1500);
+        };
+        header.appendChild(title);
+        header.appendChild(btn);
+        pre.insertBefore(header, code);
+      }
     });
   }, [html]);
 
@@ -183,6 +214,10 @@ export function ChatView({
   onDeleteMsg,
   onRegenerate,
   onPreviewFile,
+  onCompactMemory,
+  onExportMarkdown,
+  onToggleGoldfish,
+  onViewProfile,
 }: {
   group: ChatGroup;
   members: AgentProfile[];
@@ -204,6 +239,10 @@ export function ChatView({
   onDeleteMsg: (msgId: string) => void;
   onRegenerate: (msgId: string) => void;
   onPreviewFile: (filePath: string) => void;
+  onCompactMemory: () => void;
+  onExportMarkdown: () => void;
+  onToggleGoldfish: () => void;
+  onViewProfile: (a: AgentProfile) => void;
 }) {
   const [input, setInput] = useState('');
   const [pendingAttachments, setPendingAttachments] = useState<string[]>([]);
@@ -217,9 +256,41 @@ export function ChatView({
   const [expandedActivity, setExpandedActivity] = useState<Record<string, boolean>>({});
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [showJumpBottom, setShowJumpBottom] = useState(false);
+  const [showSearchBar, setShowSearchBar] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
   const autoStickBottomRef = useRef(true);
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  // Ctrl+F 打开群聊搜索
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        setShowSearchBar(true);
+        setTimeout(() => searchInputRef.current?.focus(), 40);
+      } else if (e.key === 'Escape' && showSearchBar) {
+        setShowSearchBar(false);
+        setSearchQuery('');
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [showSearchBar]);
+
+  const slashCommands = [
+    { cmd: '/compact', desc: '压缩本群长对话记忆，生成精华摘要省 Token', run: () => onCompactMemory() },
+    { cmd: '/goldfish', desc: '一键开关「🐠 金鱼独立审稿模式」', run: () => onToggleGoldfish() },
+    { cmd: '/search', desc: '搜索本群历史聊天记录 (Ctrl+F)', run: () => { setShowSearchBar(true); setTimeout(() => searchInputRef.current?.focus(), 40); } },
+    { cmd: '/export', desc: '导出本群完整对话为 Markdown 纪要 (.md)', run: () => onExportMarkdown() },
+    { cmd: '/clear', desc: '清空当前群组聊天记录', run: () => onClearMessages() },
+    { cmd: '/stop', desc: '立即中断所有运行中的 AI 与任务队列', run: () => onStopAll() },
+  ];
+  const showSlashMenu = input.startsWith('/') && !input.includes(' ') && !input.includes('\n');
+  const filteredSlash = showSlashMenu
+    ? slashCommands.filter((c) => c.cmd.startsWith(input.toLowerCase()))
+    : [];
 
   const hasStreaming = messages.some((m) => m.isStreaming);
   useEffect(() => {
@@ -278,7 +349,16 @@ export function ChatView({
   };
 
   const handleSubmit = () => {
-    if (!input.trim() && pendingAttachments.length === 0) return;
+    const trimmed = input.trim();
+    if (!trimmed && pendingAttachments.length === 0) return;
+    if (trimmed.startsWith('/') && pendingAttachments.length === 0) {
+      const hit = slashCommands.find((c) => c.cmd === trimmed.toLowerCase());
+      if (hit) {
+        setInput('');
+        hit.run();
+        return;
+      }
+    }
     onSend(input, pendingAttachments, replyTarget);
     setInput('');
     setPendingAttachments([]);
@@ -358,13 +438,65 @@ export function ChatView({
           <UserPlus size={14} /> {tr(language, 'inviteAi')}
         </button>
         <button
+          onClick={() => {
+            setShowSearchBar((v) => !v);
+            setTimeout(() => searchInputRef.current?.focus(), 40);
+          }}
+          title={tr(language, 'searchTip')}
+          className={`p-1.5 rounded-xl hover:bg-white/5 cursor-pointer ${showSearchBar ? 'text-cyan-300 bg-cyan-400/15' : 'text-slate-400 hover:text-cyan-300'}`}
+        >
+          <Search size={15} />
+        </button>
+        <button
+          onClick={onCompactMemory}
+          title={tr(language, 'compactTip')}
+          className="p-1.5 rounded-xl text-slate-400 hover:text-violet-300 hover:bg-white/5 cursor-pointer"
+        >
+          <Archive size={15} />
+        </button>
+        <button
+          onClick={onExportMarkdown}
+          title={tr(language, 'exportTip')}
+          className="p-1.5 rounded-xl text-slate-400 hover:text-emerald-300 hover:bg-white/5 cursor-pointer"
+        >
+          <Download size={15} />
+        </button>
+        <button
           onClick={onClearMessages}
-          title="清空本群记录"
+          title={tr(language, 'clearTip')}
           className="p-1.5 rounded-xl text-slate-400 hover:text-rose-300 hover:bg-white/5 cursor-pointer"
         >
           <Trash2 size={15} />
         </button>
       </div>
+
+      {/* Ctrl+F 群内实时搜索条 */}
+      {showSearchBar && (
+        <div className="liquid-glass rounded-xl px-3 py-1.5 flex items-center gap-2 border-cyan-400/40">
+          <Search size={14} className="text-cyan-300 shrink-0" />
+          <input
+            ref={searchInputRef}
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder={tr(language, 'searchPlaceholder')}
+            className="flex-1 bg-transparent outline-none text-xs text-white placeholder:text-slate-400"
+          />
+          {searchQuery && (
+            <span className="text-[11px] text-cyan-300 font-mono shrink-0">
+              {messages.filter((m) => (m.content || '').toLowerCase().includes(searchQuery.toLowerCase())).length} {tr(language, 'searchMatches')}
+            </span>
+          )}
+          <button
+            onClick={() => {
+              setShowSearchBar(false);
+              setSearchQuery('');
+            }}
+            className="p-1 text-slate-400 hover:text-white cursor-pointer"
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
 
       {/* 待审批技能横幅 */}
       {pendingApprovals.length > 0 && (
@@ -395,14 +527,18 @@ export function ChatView({
         </div>
       )}
 
-      {/* 消息主画布（智能吸底：流式输出时不强行拉回底部） */}
+      {/* 消息主画布（Antigravity 风格居中最佳阅读流 + 智能吸底） */}
       <div className="flex-1 min-h-0 relative">
         <div
           ref={scrollRef}
           onScroll={handleMessagesScroll}
-          className="h-full overflow-y-auto px-2 py-1 space-y-3.5"
+          className="h-full overflow-y-auto px-3 py-2"
         >
-        {messages.map((msg) => {
+        <div className="max-w-[980px] mx-auto w-full space-y-4">
+        {(searchQuery.trim()
+          ? messages.filter((m) => (m.content || '').toLowerCase().includes(searchQuery.trim().toLowerCase()))
+          : messages
+        ).map((msg) => {
           if (msg.senderType === 'system') {
             return (
               <div key={msg.id} className="flex justify-center">
@@ -429,8 +565,28 @@ export function ChatView({
               key={msg.id}
               className={`flex items-start gap-2.5 ${isUser ? 'justify-end' : 'justify-start'}`}
             >
-              {!isUser && agent && <LocalAvatar agent={agent} size={36} />}
-              <div className={`max-w-[80%] flex flex-col ${isUser ? 'items-end' : 'items-start'}`}>
+              {!isUser && agent && (
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setCtxMenu(null);
+                    setFileCtxMenu(null);
+                    setMemberCtxMenu({ x: e.clientX, y: e.clientY, agent });
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setCtxMenu(null);
+                    setFileCtxMenu(null);
+                    setMemberCtxMenu({ x: e.clientX, y: e.clientY, agent });
+                  }}
+                  title={tr(language, 'profileView')}
+                  className="cursor-pointer hover:scale-105 transition-transform shrink-0"
+                >
+                  <LocalAvatar agent={agent} size={36} />
+                </button>
+              )}
+              <div className={`${isUser ? 'max-w-[76%]' : 'max-w-[94%] flex-1'} min-w-0 flex flex-col ${isUser ? 'items-end' : 'items-start'}`}>
                 <div className="flex items-center gap-2 mb-1 px-1">
                   <span style={{ color: accent }} className="text-xs font-bold">
                     {msg.senderName}
@@ -655,13 +811,23 @@ export function ChatView({
                     <MarkdownBlock
                       content={msg.content}
                       onOpenLink={(href) => {
-                        if (/\.html?$/i.test(href)) {
-                          const clean = href.startsWith('file:///')
-                            ? decodeURIComponent(href.slice(8)).replace(/\//g, '\\')
-                            : href;
+                        if (href.startsWith('http://') || href.startsWith('https://')) {
+                          window.teaparty.openPath(href);
+                          return;
+                        }
+                        let clean = href;
+                        if (clean.startsWith('file:///')) {
+                          try {
+                            clean = decodeURIComponent(clean.slice(8)).replace(/\//g, '\\').replace(/#L\d+(-L\d+)?$/, '');
+                          } catch (_) {
+                            clean = clean.slice(8).replace(/\//g, '\\');
+                          }
+                        }
+                        const k = classifyFile(clean);
+                        if (k === 'html' || k === 'image' || k === 'textCode' || k === 'script') {
                           onPreviewFile(clean);
                         } else {
-                          window.teaparty.openPath(href);
+                          window.teaparty.revealInFolder(clean);
                         }
                       }}
                     />
@@ -683,11 +849,11 @@ export function ChatView({
                     </div>
                   )}
 
-                  {/* 检测到的本地文件快捷操作条（支持内置预览 / 浏览器打开 / 打开目录） */}
+                  {/* 检测到的本地文件快捷操作条（按文件类型智能区分预览与打开方式） */}
                   {detectedFiles.length > 0 && (
                     <div className="flex flex-wrap gap-2 pt-1">
-                      {detectedFiles.slice(0, 4).map((fp) => {
-                        const isHtml = /\.html?$/i.test(fp);
+                      {detectedFiles.slice(0, 6).map((fp) => {
+                        const kind = classifyFile(fp);
                         return (
                           <div
                             key={fp}
@@ -697,24 +863,33 @@ export function ChatView({
                               setCtxMenu(null);
                               setFileCtxMenu({ x: e.clientX, y: e.clientY, filePath: fp });
                             }}
-                            className="flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-black/40 border border-cyan-400/30 text-xs"
+                            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-black/40 border border-cyan-400/30 text-xs"
                           >
-                            <FileCode2 size={14} className="text-cyan-300 shrink-0" />
-                            <span className="max-w-[160px] truncate font-medium">{baseName(fp)}</span>
-                            {isHtml && (
+                            {kind === 'image' ? (
+                              <ImageIcon size={13} className="text-emerald-300 shrink-0" />
+                            ) : (
+                              <FileCode2 size={13} className="text-cyan-300 shrink-0" />
+                            )}
+                            <span className="max-w-[160px] truncate font-medium" title={fp}>
+                              {baseName(fp)}
+                            </span>
+                            {(kind === 'html' || kind === 'image' || kind === 'textCode' || kind === 'script') && (
                               <button
                                 onClick={() => onPreviewFile(fp)}
                                 className="flex items-center gap-1 px-2 py-0.5 rounded-md bg-violet-500/25 text-violet-200 hover:bg-violet-500/40 text-[11px] cursor-pointer"
                               >
-                                <Play size={11} /> {tr(language, 'ctxPreviewHtml')}
+                                {kind === 'html' ? <Play size={11} /> : <Eye size={11} />}
+                                {tr(language, 'ctxPreviewHtml')}
                               </button>
                             )}
-                            <button
-                              onClick={() => window.teaparty.openPath(fp)}
-                              className="flex items-center gap-1 px-2 py-0.5 rounded-md bg-cyan-400/20 text-cyan-200 hover:bg-cyan-400/35 text-[11px] cursor-pointer"
-                            >
-                              <Globe size={11} /> {tr(language, 'btnOpen')}
-                            </button>
+                            {kind === 'html' && (
+                              <button
+                                onClick={() => window.teaparty.openPath(fp)}
+                                className="flex items-center gap-1 px-2 py-0.5 rounded-md bg-cyan-400/20 text-cyan-200 hover:bg-cyan-400/35 text-[11px] cursor-pointer"
+                              >
+                                <Globe size={11} /> {tr(language, 'btnOpen')}
+                              </button>
+                            )}
                             <button
                               onClick={() => window.teaparty.revealInFolder(fp)}
                               className="flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-400/20 text-emerald-200 hover:bg-emerald-400/35 text-[11px] cursor-pointer"
@@ -732,6 +907,7 @@ export function ChatView({
           );
         })}
         </div>
+        </div>
         {showJumpBottom && (
           <button
             onClick={jumpToBottom}
@@ -743,8 +919,30 @@ export function ChatView({
         )}
       </div>
 
-      {/* 底部悬浮液态玻璃输入舱 */}
-      <div className="liquid-glass rounded-2xl px-3.5 py-2.5 space-y-2">
+      {/* 底部悬浮液态玻璃输入舱（含 Antigravity 同款 / 斜杠快捷指令面板） */}
+      <div className="relative">
+        {filteredSlash.length > 0 && (
+          <div className="absolute bottom-full left-0 mb-2 w-80 liquid-glass rounded-2xl p-1.5 space-y-0.5 z-40 shadow-2xl">
+            <div className="px-2.5 py-1 text-[10.5px] text-slate-400 font-semibold border-b border-white/10">
+              ⚡ 快捷斜杠指令（按 Enter 或点击执行）
+            </div>
+            {filteredSlash.map((item) => (
+              <button
+                key={item.cmd}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  setInput('');
+                  item.run();
+                }}
+                className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl hover:bg-white/10 text-left cursor-pointer"
+              >
+                <span className="text-xs font-mono font-bold text-cyan-300">{item.cmd}</span>
+                <span className="text-[11px] text-slate-400 truncate">{item.desc}</span>
+              </button>
+            ))}
+          </div>
+        )}
+        <div className="liquid-glass rounded-2xl px-3.5 py-2.5 space-y-2">
         {replyTarget && (
           <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-cyan-400/12 border-l-2 border-cyan-400 text-xs text-slate-300">
             <Reply size={14} className="text-cyan-300 shrink-0" />
@@ -871,6 +1069,7 @@ export function ChatView({
             </button>
           )}
         </div>
+        </div>
       </div>
 
       {/* 普通消息右键菜单（支持精准复制选中文字 + 消息快捷操作） */}
@@ -934,73 +1133,116 @@ export function ChatView({
         </div>
       )}
 
-      {/* 专属文件右键菜单（仅在右键点击文件或文件链接时弹出） */}
-      {fileCtxMenu && (
-        <div
-          style={{ left: Math.min(fileCtxMenu.x, window.innerWidth - 220), top: Math.min(fileCtxMenu.y, window.innerHeight - 190) }}
-          className="fixed z-50 liquid-glass rounded-xl p-1.5 w-52 space-y-0.5 text-xs"
-        >
-          <div className="px-2.5 py-1 text-[10.5px] text-slate-400 truncate border-b border-white/10 mb-1">
-            {baseName(fileCtxMenu.filePath)}
-          </div>
-          {/\.html?$/i.test(fileCtxMenu.filePath) && (
+      {/* 专属文件右键菜单（按文件类型智能差异化：HTML/图片/代码文本/脚本/二进制） */}
+      {fileCtxMenu && (() => {
+        const kind = classifyFile(fileCtxMenu.filePath);
+        return (
+          <div
+            style={{ left: Math.min(fileCtxMenu.x, window.innerWidth - 230), top: Math.min(fileCtxMenu.y, window.innerHeight - 210) }}
+            className="fixed z-50 liquid-glass rounded-xl p-1.5 w-56 space-y-0.5 text-xs"
+          >
+            <div className="px-2.5 py-1 text-[10.5px] text-slate-400 truncate border-b border-white/10 mb-1">
+              {baseName(fileCtxMenu.filePath)}
+            </div>
+            {kind === 'html' && (
+              <>
+                <button
+                  onClick={() => onPreviewFile(fileCtxMenu.filePath)}
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-white/10 text-violet-300 font-semibold cursor-pointer"
+                >
+                  <Play size={14} /> 内置运行预览
+                </button>
+                <button
+                  onClick={() => window.teaparty.openPath(fileCtxMenu.filePath)}
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-white/10 text-cyan-300 cursor-pointer"
+                >
+                  <Globe size={14} /> 用外部浏览器打开
+                </button>
+              </>
+            )}
+            {kind === 'image' && (
+              <>
+                <button
+                  onClick={() => onPreviewFile(fileCtxMenu.filePath)}
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-white/10 text-violet-300 font-semibold cursor-pointer"
+                >
+                  <Eye size={14} /> 客户端内预览图片
+                </button>
+                <button
+                  onClick={() => window.teaparty.openPath(fileCtxMenu.filePath)}
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-white/10 text-cyan-300 cursor-pointer"
+                >
+                  <ExternalLink size={14} /> 用系统看图程序打开
+                </button>
+              </>
+            )}
+            {(kind === 'textCode' || kind === 'script') && (
+              <>
+                <button
+                  onClick={() => onPreviewFile(fileCtxMenu.filePath)}
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-white/10 text-violet-300 font-semibold cursor-pointer"
+                >
+                  <Eye size={14} /> {kind === 'script' ? '客户端内查看脚本内容' : '客户端内查看代码/文本'}
+                </button>
+                <button
+                  onClick={() => window.teaparty.openPath(fileCtxMenu.filePath)}
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-white/10 text-cyan-300 cursor-pointer"
+                >
+                  <ExternalLink size={14} /> {kind === 'script' ? '用系统默认程序打开/运行' : '用系统默认程序打开'}
+                </button>
+              </>
+            )}
             <button
-              onClick={() => onPreviewFile(fileCtxMenu.filePath)}
-              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-white/10 text-violet-300 cursor-pointer"
+              onClick={() => window.teaparty.revealInFolder(fileCtxMenu.filePath)}
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-white/10 text-emerald-300 cursor-pointer"
             >
-              <Play size={14} /> {tr(language, 'ctxPreviewHtml')}
+              <FolderOpen size={14} /> {tr(language, 'ctxOpenFolder')}
             </button>
-          )}
-          <button
-            onClick={() => window.teaparty.openPath(fileCtxMenu.filePath)}
-            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-white/10 text-cyan-300 cursor-pointer"
-          >
-            <Globe size={14} /> {tr(language, 'ctxOpenBrowser')}
-          </button>
-          <button
-            onClick={() => window.teaparty.revealInFolder(fileCtxMenu.filePath)}
-            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-white/10 text-emerald-300 cursor-pointer"
-          >
-            <FolderOpen size={14} /> {tr(language, 'ctxOpenFolder')}
-          </button>
-          <button
-            onClick={() => navigator.clipboard.writeText(fileCtxMenu.filePath)}
-            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-white/10 text-slate-300 cursor-pointer"
-          >
-            <Copy size={14} /> {tr(language, 'ctxCopyPath')}
-          </button>
-        </div>
-      )}
+            <button
+              onClick={() => navigator.clipboard.writeText(fileCtxMenu.filePath)}
+              className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-white/10 text-slate-300 cursor-pointer"
+            >
+              <Copy size={14} /> {tr(language, 'ctxCopyPath')}
+            </button>
+          </div>
+        );
+      })()}
 
-      {/* 顶部群成员右键菜单（支持右键踢出当前群聊 / 设队长 / 编辑档案） */}
+      {/* 顶部群成员胶囊 & 聊天头像快捷功能菜单（含个人资料与额度） */}
       {memberCtxMenu && (
         <div
           style={{
-            left: Math.min(memberCtxMenu.x, window.innerWidth - 200),
-            top: Math.min(memberCtxMenu.y, window.innerHeight - 200),
+            left: Math.min(memberCtxMenu.x, window.innerWidth - 210),
+            top: Math.min(memberCtxMenu.y, window.innerHeight - 240),
           }}
-          className="fixed z-50 liquid-glass rounded-xl p-1.5 w-44 space-y-0.5 text-xs"
+          className="fixed z-50 liquid-glass rounded-xl p-1.5 w-48 space-y-0.5 text-xs"
         >
           <div className="px-2.5 py-1 text-[10.5px] text-slate-400 truncate border-b border-white/10 mb-1">
             {memberCtxMenu.agent.name}
           </div>
           <button
+            onClick={() => onViewProfile(memberCtxMenu.agent)}
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-cyan-400/10 hover:bg-cyan-400/20 text-cyan-300 font-semibold cursor-pointer"
+          >
+            <Eye size={14} /> {tr(language, 'profileView')}
+          </button>
+          <button
             onClick={() => insertMention(memberCtxMenu.agent.name)}
             className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-white/10 text-cyan-300 cursor-pointer"
           >
-            <Reply size={14} /> @{memberCtxMenu.agent.name} 发言
+            <Reply size={14} /> @{memberCtxMenu.agent.name} {tr(language, 'memberMention')}
           </button>
           <button
             onClick={() => onSetLeader(memberCtxMenu.agent.id)}
             className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-white/10 text-amber-300 cursor-pointer"
           >
-            <Star size={14} /> 设为本群队长
+            <Star size={14} /> {tr(language, 'memberSetLeader')}
           </button>
           <button
             onClick={() => onEditAgent(memberCtxMenu.agent)}
             className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-white/10 text-slate-200 cursor-pointer"
           >
-            <FileCode2 size={14} /> 编辑 AI 档案
+            <FileCode2 size={14} /> {tr(language, 'memberEdit')}
           </button>
           <div className="my-1 border-t border-white/10" />
           <button
@@ -1008,7 +1250,7 @@ export function ChatView({
             onClick={() => onKickMember(memberCtxMenu.agent.id)}
             className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-rose-500/20 text-rose-400 disabled:text-slate-500 cursor-pointer"
           >
-            <Trash2 size={14} /> {members.length > 1 ? '踢出当前群聊' : '至少保留 1 位 AI'}
+            <Trash2 size={14} /> {members.length > 1 ? tr(language, 'memberKick') : tr(language, 'memberKeepOne')}
           </button>
         </div>
       )}

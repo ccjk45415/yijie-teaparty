@@ -358,14 +358,41 @@ html, body, #root {
   background: rgba(4, 7, 16, 0.85);
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 12px;
-  padding: 12px 14px;
-  overflow-x: auto;
+  padding: 0;
+  overflow: hidden;
   margin: 8px 0;
 }
+.md-body pre .code-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 12px;
+  background: rgba(255, 255, 255, 0.05);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 11px;
+  color: #94a3b8;
+  font-family: "Cascadia Code", "Consolas", monospace;
+}
+.md-body pre .code-copy-btn {
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #cbd5e1;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  cursor: pointer;
+  font-size: 11px;
+  transition: all 0.15s;
+}
+.md-body pre .code-copy-btn:hover {
+  background: rgba(0, 240, 255, 0.2);
+  color: #ffffff;
+}
 .md-body pre code {
+  display: block;
+  padding: 12px 14px;
+  overflow-x: auto;
   background: transparent;
   color: inherit;
-  padding: 0;
 }
 .md-body a {
   color: #38bdf8;
