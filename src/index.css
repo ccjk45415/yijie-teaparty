@@ -228,6 +228,22 @@ html, body, #root {
   background: rgba(15, 23, 42, 0.90) !important;
   color: #f8fafc !important;
 }
+.preview-code-box {
+  background: #0f172a !important;
+  color: #f1f5f9 !important;
+}
+.preview-code-header {
+  background: rgba(255, 255, 255, 0.06) !important;
+  border-color: rgba(255, 255, 255, 0.12) !important;
+  color: #cbd5e1 !important;
+}
+.preview-code-muted {
+  color: #94a3b8 !important;
+}
+.preview-code-pre,
+.preview-code-pre code {
+  color: #f1f5f9 !important;
+}
 
 /* 6 套液态背景主题预设 */
 .bg-theme-aurora {

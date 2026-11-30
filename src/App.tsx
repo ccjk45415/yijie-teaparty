@@ -48,6 +48,7 @@ import {
   InviteMembersModal,
   LocalAvatar,
   OnboardingModal,
+  ProjectMemoryModal,
   SettingsModal,
   UpdateAvailableModal,
 } from './components/Modals';
@@ -68,6 +69,14 @@ export default function App() {
   const [showSettings, setShowSettings] = useState(false);
   const [settingsInitTab, setSettingsInitTab] = useState<'general' | 'workflow' | 'accounts' | 'appearance' | 'plugins' | 'about'>('general');
   const [showOnboarding, setShowOnboarding] = useState(false);
+  const [showProjectMemory, setShowProjectMemory] = useState(false);
+  const [lastRollbackSnapshot, setLastRollbackSnapshot] = useState<{
+    groupId: string;
+    workspacePath: string;
+    summary: string;
+    snapshot: any;
+  } | null>(null);
+  const [rollingBack, setRollingBack] = useState(false);
   const [showCloseChoice, setShowCloseChoice] = useState(false);
   const [groupMenu, setGroupMenu] = useState<{ x: number; y: number; group: ChatGroup } | null>(null);
   const [renameTarget, setRenameTarget] = useState<ChatGroup | null>(null);
@@ -586,12 +595,14 @@ export default function App() {
           );
           hops++;
           if (cancelledRef.current || hops >= maxHops) break;
-          const nextHits = extractMentioned(
-            reply,
-            members.filter((m) => m.id !== ag.id)
-          );
-          for (const nm of nextHits) {
-            if (!queue.some((q) => q.id === nm.id)) queue.push(nm);
+          if (!isNormal || data.settings.allowNormalChatAutoMention) {
+            const nextHits = extractMentioned(
+              reply,
+              members.filter((m) => m.id !== ag.id)
+            );
+            for (const nm of nextHits) {
+              if (!queue.some((q) => q.id === nm.id)) queue.push(nm);
+            }
           }
         }
       } else if (isNormal || group.collaborationMode === 'freeChat' || isAll) {
@@ -612,7 +623,7 @@ export default function App() {
           );
           turns++;
           if (cancelledRef.current || turns >= maxTurns) break;
-          if (!isInitial || turns === members.length) {
+          if ((!isInitial || turns === members.length) && (!isNormal || data.settings.allowNormalChatAutoMention)) {
             const nextHits = extractMentioned(
               reply,
               members.filter((m) => m.id !== ag.id)
@@ -626,8 +637,31 @@ export default function App() {
         const leader = members.find((m) => m.id === group.leaderAgentId) || members[0];
         const teammates = members.filter((m) => m.id !== leader.id);
         const thinkLabel = (s: string) => THINKING_OPTIONS.find((o) => o.value === s)?.label || s;
-        const formatMemberPower = (m: AgentProfile) =>
-          `- @${m.name} | 引擎: ${ENGINE_META[m.engineType].shortTag} | 当前模型: ${m.modelName} | 思考强度: ${thinkLabel(m.thinkingStrength)} | 定位: ${m.roleTitle}`;
+
+        // 并发拉取全员实时官方剩余额度（3.5s 超时保护），供队长精打细算调度
+        const quotaMap = new Map<string, string>();
+        await Promise.all(
+          members.map(async (m) => {
+            try {
+              const q = await Promise.race([
+                window.teaparty.getAgentQuota(m, data.settings),
+                new Promise<null>((r) => setTimeout(() => r(null), 3500)),
+              ]);
+              if (q?.hasQuota && Array.isArray(q.items) && q.items.length) {
+                const summary = q.items
+                  .map((it) => `${it.label.replace('剩余额度', '')}剩余 ${it.remainingPct}%`)
+                  .join(' / ');
+                const lowWarn = q.items.some((it) => it.remainingPct <= 15) ? ' ⚠️低额度保护' : '';
+                quotaMap.set(m.id, `${summary}${lowWarn}`);
+              }
+            } catch {}
+          })
+        );
+
+        const formatMemberPower = (m: AgentProfile) => {
+          const qText = quotaMap.get(m.id) ? ` | 实时官方额度: ${quotaMap.get(m.id)}` : '';
+          return `- @${m.name} | 引擎: ${ENGINE_META[m.engineType].shortTag} | 当前模型: ${m.modelName} | 思考强度: ${thinkLabel(m.thinkingStrength)} | 定位: ${m.roleTitle}${qText}`;
+        };
         const roster = teammates.map(formatMemberPower).join('\n');
         const leaderSelfInfo = formatMemberPower(leader);
         const autoRework = Boolean(data.settings.orchestrateAutoRework);
@@ -664,15 +698,15 @@ export default function App() {
           group,
           `你是本群【主控队长】。\n` +
             `【你自己的实时配置】\n${leaderSelfInfo}\n` +
-            `【可调度的队友实时战力档案】\n${roster || '（当前群内无其他队友）'}\n\n` +
-            `【智能按需分工与并行调度规则（务必严格遵守）】\n` +
+            `【可调度的队友实时战力与官方额度档案】\n${roster || '（当前群内无其他队友）'}\n\n` +
+            `【智能按需分工、额度感知与并行调度规则（务必严格遵守）】\n` +
             `1. 评估任务难度，切忌杀鸡用牛刀：\n` +
             `   - 极简问题（日常提问、简单概念、几行小改动）：你自己直接回答或解决即可，**不要输出任何 [TASK:@...]**，不要打扰队友。\n` +
             `   - 中等单一任务（单个独立模块/排查/脚本）：只需派给最匹配的 **1 位** 队友，不要无意义地派给所有人。\n` +
             `   - 复杂多模块大任务：拆分成互不冲突的独立子任务，**同时派发给多位队友并行执行**。\n` +
-            `2. 按「当前真实模型实力 + 思考强度」动态派活（而非仅看名字）：\n` +
+            `2. 按「当前真实模型实力 + 思考强度 + 实时剩余额度」动态派活（而非仅看名字）：\n` +
             `   - 把最困难的架构、核心算法、复杂排错交给当前配置了更强高阶模型（且思考强度更高）的成员；\n` +
-            `   - 把文档、快速检索、辅助脚本、轻量审查交给轻量/高速模型；若某强模型换成了弱模型，请自动改派给群里当前更强的成员。\n` +
+            `   - **额度保护优先**：若某高阶模型标有「⚠️低额度保护」（剩余 ≤ 15%），请将其宝贵额度留给最核心的疑难问题，常规编码、文档、辅助脚本、轻量审查优先派给额度充裕的队友！\n` +
             `3. 需要派活时，严格按行使用格式：[TASK:@队友名] 具体清晰的子任务要求（系统会自动让被点名的不同队友**同时并行开工**，全部完工后再由你总验收）。`
         );
 
@@ -688,8 +722,40 @@ export default function App() {
             byAgent.get(item.ag.id)!.push(item);
           }
 
+          // Git Worktree 并发隔离：≥2 位队友并行且绑定 Git 工作区时自动分配独立目录，彻底防同文件覆写
+          let activeWorktrees: any[] = [];
+          const wtByAgent = new Map<string, any>();
+          const wantWorktree =
+            byAgent.size >= 2 &&
+            Boolean(group.workspacePath) &&
+            (data.settings.enableGitWorktreeIsolation ?? true);
+          if (wantWorktree) {
+            const parallelAgents = Array.from(byAgent.values()).map((items) => ({
+              id: items[0].ag.id,
+              name: items[0].ag.name,
+            }));
+            try {
+              const wtRes = await window.teaparty.createParallelWorktrees(group.workspacePath, parallelAgents);
+              if (wtRes?.ok && wtRes.worktrees?.length) {
+                activeWorktrees = wtRes.worktrees;
+                for (const w of wtRes.worktrees) wtByAgent.set(w.agentId, w);
+                appendMessage(group.id, {
+                  id: crypto.randomUUID(),
+                  groupId: group.id,
+                  senderType: 'system',
+                  senderId: 'system',
+                  senderName: '茶话会中枢',
+                  content: `🌿 已为 ${wtRes.worktrees.length} 位并行成员分配独立 Git Worktree 隔离分支，各自独立开发互不覆写。`,
+                  timestamp: new Date().toISOString(),
+                });
+              }
+            } catch {}
+          }
+
           await Promise.all(
             Array.from(byAgent.values()).map(async (items) => {
+              const wt = wtByAgent.get(items[0].ag.id);
+              const targetGroup = wt ? { ...group, workspacePath: wt.worktreePath } : group;
               for (const item of items) {
                 if (cancelledRef.current) break;
                 upsertTask(group.id, {
@@ -701,8 +767,14 @@ export default function App() {
                 });
                 await invokeSingleAgent(
                   item.ag,
-                  group,
-                  `队长 ${leader.name} 分配给你子任务：【${item.title}】。${byAgent.size > 1 ? '（当前为多成员并行协作，请专注负责你自己的子任务，避免修改其他队友负责的无关文件。）' : ''}请充分使用技能完成并在群里汇报成果和文件路径。`
+                  targetGroup,
+                  `队长 ${leader.name} 分配给你子任务：【${item.title}】。${
+                    wt
+                      ? `（已为你分配专属 Git Worktree 隔离目录：${wt.worktreePath}，请直接在此目录内完成改动，完工后系统会自动检测冲突并合并回主分支。）`
+                      : byAgent.size > 1
+                        ? '（当前为多成员并行协作，请专注负责你自己的子任务，避免修改其他队友负责的无关文件。）'
+                        : ''
+                  }请充分使用技能完成并在群里汇报成果和文件路径。`
                 );
                 upsertTask(group.id, {
                   id: item.taskId,
@@ -715,13 +787,97 @@ export default function App() {
             })
           );
 
-          if (cancelledRef.current) break;
+          if (cancelledRef.current) {
+            if (activeWorktrees.length && group.workspacePath) {
+              await window.teaparty.cleanupWorktrees(group.workspacePath, activeWorktrees).catch(() => {});
+            }
+            break;
+          }
+
+          // 并行 Worktree 冲突检测 & 安全合并 & 生成一键回滚点
+          let mergeReportPrompt = '';
+          if (activeWorktrees.length && group.workspacePath) {
+            try {
+              const mergeRes = await window.teaparty.finalizeAndMergeWorktrees(group.workspacePath, activeWorktrees);
+              if (mergeRes?.hasConflict) {
+                const detailText = (mergeRes.details || []).join('\n');
+                mergeReportPrompt = `\n【⚠️ Git Worktree 并发冲突告警】\n${mergeRes.summary}\n冲突详情：\n${detailText}\n请你在验收中明确指出冲突原因，并仅派 1 位成员统一合入或给出修复方案！`;
+                appendMessage(group.id, {
+                  id: crypto.randomUUID(),
+                  groupId: group.id,
+                  senderType: 'system',
+                  senderId: 'system',
+                  senderName: '茶话会中枢',
+                  content: `⚠️ ${mergeRes.summary}\n${detailText}`,
+                  timestamp: new Date().toISOString(),
+                });
+              } else if (mergeRes?.ok && mergeRes.summary) {
+                mergeReportPrompt = `\n【🌿 Git Worktree 合并报告】${mergeRes.summary}`;
+                if (mergeRes.snapshot) {
+                  setLastRollbackSnapshot({
+                    groupId: group.id,
+                    workspacePath: group.workspacePath,
+                    summary: mergeRes.summary,
+                    snapshot: mergeRes.snapshot,
+                  });
+                }
+                appendMessage(group.id, {
+                  id: crypto.randomUUID(),
+                  groupId: group.id,
+                  senderType: 'system',
+                  senderId: 'system',
+                  senderName: '茶话会中枢',
+                  content: `🛡️ ${mergeRes.summary}`,
+                  timestamp: new Date().toISOString(),
+                });
+              }
+            } catch {}
+          }
+
+          // 自动构建 / 测试验收命令闭环
+          let verifyReportPrompt = '';
+          const verifyCmd = String(data.settings.autoVerifyCommand || '').trim();
+          if (verifyCmd && group.workspacePath && !cancelledRef.current) {
+            try {
+              const vRes = await window.teaparty.runVerifyCommand(group.workspacePath, verifyCmd);
+              if (!vRes?.skipped) {
+                const sec = vRes.durationMs ? `${(vRes.durationMs / 1000).toFixed(1)}s` : '';
+                if (vRes.ok) {
+                  verifyReportPrompt = `\n【✅ 自动验收命令通过】\`${verifyCmd}\` (${sec})`;
+                  appendMessage(group.id, {
+                    id: crypto.randomUUID(),
+                    groupId: group.id,
+                    senderType: 'system',
+                    senderId: 'system',
+                    senderName: '茶话会中枢',
+                    content: `✅ 自动验收通过：\`${verifyCmd}\`（耗时 ${sec}）`,
+                    timestamp: new Date().toISOString(),
+                  });
+                } else {
+                  const errTail = String(vRes.output || '').slice(-1500);
+                  verifyReportPrompt = `\n【❌ 自动验收命令失败】\`${verifyCmd}\` (退出码 ${vRes.exitCode})\n报错输出：\n\`\`\`\n${errTail}\n\`\`\`\n请务必根据上述真实报错决定是否打回返工修复！`;
+                  appendMessage(group.id, {
+                    id: crypto.randomUUID(),
+                    groupId: group.id,
+                    senderType: 'system',
+                    senderId: 'system',
+                    senderName: '茶话会中枢',
+                    content: `❌ 自动验收失败：\`${verifyCmd}\`（退出码 ${vRes.exitCode}，耗时 ${sec}）`,
+                    timestamp: new Date().toISOString(),
+                  });
+                }
+              }
+            } catch {}
+          }
+
           const reviewReply = await invokeSingleAgent(
             leader,
             group,
-            autoRework
+            (autoRework
               ? `队友已全部汇报完成，请你作为队长验收并总结交付给${userName}。若验收发现严重 Bug 需返工，请明确写出「需返工」并附上修复与复测任务（[TASK:@队友名] 任务内容）；若已达标请明确写出「验收通过」。`
-              : `队友已全部汇报完成，请你作为队长验收并做最终总结交付给${userName}。`,
+              : `队友已全部汇报完成，请你作为队长验收并做最终总结交付给${userName}。`) +
+              mergeReportPrompt +
+              verifyReportPrompt,
             Boolean(group.goldfishReview)
           );
 
@@ -974,6 +1130,47 @@ export default function App() {
             <FolderOpen size={14} className="text-emerald-400 shrink-0" />
             <span className="truncate">{activeGroup.workspacePath || tr(lang, 'bindWorkspace')}</span>
           </button>
+
+          {activeGroup.workspacePath && (
+            <button
+              onClick={() => setShowProjectMemory(true)}
+              title="查看或编辑本工作区的持久化项目记忆 (.yijie/MEMORY.md)"
+              className="no-drag flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-violet-500/15 border border-violet-400/35 hover:bg-violet-500/25 text-[11px] text-violet-200 cursor-pointer shrink-0"
+            >
+              <span>🧠 项目记忆</span>
+            </button>
+          )}
+
+          {lastRollbackSnapshot && lastRollbackSnapshot.groupId === activeGroup.id && (
+            <button
+              disabled={rollingBack}
+              onClick={async () => {
+                setRollingBack(true);
+                try {
+                  const res = await window.teaparty.rollbackWorkspace(
+                    lastRollbackSnapshot.workspacePath,
+                    lastRollbackSnapshot.snapshot
+                  );
+                  appendMessage(activeGroup.id, {
+                    id: crypto.randomUUID(),
+                    groupId: activeGroup.id,
+                    senderType: 'system',
+                    senderId: 'system',
+                    senderName: '茶话会中枢',
+                    content: res?.ok ? `↩️ ${res.message}` : `❌ 回滚失败：${res?.error || '未知错误'}`,
+                    timestamp: new Date().toISOString(),
+                  });
+                  if (res?.ok) setLastRollbackSnapshot(null);
+                } finally {
+                  setRollingBack(false);
+                }
+              }}
+              title={`${lastRollbackSnapshot.summary}（点击无损回滚至合并前快照）`}
+              className="no-drag flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-amber-500/20 border border-amber-400/50 hover:bg-amber-500/30 text-[11px] text-amber-200 font-medium cursor-pointer shrink-0 disabled:opacity-50"
+            >
+              <span>{rollingBack ? '回滚中...' : '↩️ 一键回滚'}</span>
+            </button>
+          )}
 
           <div className="no-drag flex items-center gap-1 shrink-0">
             <button
@@ -1627,6 +1824,13 @@ export default function App() {
             setShowSettings(true);
           }}
           onSummonFirstAi={() => setEditingAgent('new')}
+        />
+      )}
+
+      {showProjectMemory && activeGroup.workspacePath && (
+        <ProjectMemoryModal
+          workspacePath={activeGroup.workspacePath}
+          onClose={() => setShowProjectMemory(false)}
         />
       )}
 

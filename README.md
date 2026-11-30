@@ -2,7 +2,7 @@
 
 > 液态玻璃 × 赛博科技感的多智能体桌面协作客户端（Electron + React + TypeScript + Tailwind CSS）
 
-[![Version](https://img.shields.io/badge/version-v2.4.1-00f0ff?style=flat-square)](https://github.com/ccjk45415/yijie-teaparty/releases/latest)
+[![Version](https://img.shields.io/badge/version-v2.5.0-00f0ff?style=flat-square)](https://github.com/ccjk45415/yijie-teaparty/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-a855f7?style=flat-square)](https://github.com/ccjk45415/yijie-teaparty/releases/latest)
 [![License](https://img.shields.io/badge/license-MIT-10f5a0?style=flat-square)](./LICENSE)
 
@@ -26,10 +26,13 @@
 - **AI 个人资料卡 & 官方实时订阅额度监控（v2.4.0）**：
   - 右键顶部 AI 胶囊或点击聊天区 AI 头像，随时查看个人资料、快捷 `@提及`、编辑档案或设为队长；
   - 直连官方实时额度通道，精准显示 **Antigravity**（5 小时 / 每周）、**Codex**（5 小时 / 每周）、**OpenCode GO**（5 小时 / 每周 / 每月）的真实剩余百分比与刷新倒计时，以及 **Claude Code** 用量入口。
-- **真·智能并行小队 & 智能排队防冲突（v2.4.0）**：
-  - **按难度智能并行分工**：主控分工模式下，队长自动感知群内全员的实时模型强弱与思考强度——极简问题队长直接解答不浪费额度，中等任务精准派给最合适的 1 位成员，复杂大任务自动拆解并让多名 AI **真正并行开工**，支持全自动返工闭环与自定义防循环轮次。
-  - **插话默认「⏳ 智能排队」**：AI 工作期间继续发消息默认自动排队，防止并发改文件打架；可在设置中随时切换为「⚡ 插话即打断」。
-  - **长对话自动记忆压缩 & 效率工具**：对话过长时自动触发或输入 `/compact` 手动压缩历史记忆；支持 `/` 斜杠快捷指令菜单、`Ctrl+F` 群内搜索、一键导出 `.md` 纪要、Windows 后台原生桌面通知，以及首次安装的 3 步新手引导向导。
+- **生产级安全基线 & 加密保护（v2.5.0）**：
+  - **API Key 本地 DPAPI 加密存储**：使用 Electron 原生 `safeStorage` 绑定当前 Windows 用户自动加密落盘，老存档首次启动透明迁移，磁盘不再留存明文密钥；
+  - **严格 Electron 沙盒 & 工作区边界校验**：全面开启 `webSecurity: true`、`sandbox: true`、`contextIsolation: true` 与安全自定义协议 `teaparty-local://`，内置本地读写工具默认禁止路径穿越越权访问工作区外目录与系统敏感路径。
+- **真·智能并行小队、Git Worktree 并发隔离与一键回滚（v2.5.0）**：
+  - **官方剩余额度感知智能派活**：主控队长派活前自动并发拉取全员实时官方剩余额度，结合「模型强弱 + 思考强度 + 剩余额度」动态分工——低额度（≤15%）高阶模型优先保留给疑难核心任务，常规任务优先派给额度充裕的队友；
+  - **独立 Git Worktree 并发隔离 & 冲突预检**：并行派出 ≥2 位 AI 改代码时，自动分配独立 `.yijie/worktrees/` 分支目录物理隔离防覆写；完工后自动检测同文件冲突，无冲突时生成匿名 Stash 无损快照安全合并，顶部栏一键 **「↩️ 一键回滚」**；
+  - **自动构建 / 测试验收闭环 & 持久化项目记忆**：可配置工作区验收命令（如 `npm run build` / `npx tsc --noEmit` / `pytest`）在交付前自动跑通验证；顶部栏 **「🧠 项目记忆」** 支持编辑持久化 `.yijie/MEMORY.md`，跨群或清空聊天也不忘项目约定；普通聊天默认关闭 AI 顺口 `@队友` 误触发。
 - **万能客户端内置文件预览舱 & 智能右键（v2.4.0）**：
   - 支持在右侧分屏直接 **实时运行 HTML 网页/小游戏**、**高清查看图片**、**语法高亮预览代码 / 日志 / 脚本 / 文本** 并一键复制；
   - 针对网页、图片、代码、脚本、文件夹等不同文件类型自动提供差异化右键菜单与最佳打开方式。

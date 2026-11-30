@@ -1,6 +1,6 @@
 import type { AppLanguage } from './i18n';
 
-export const APP_VERSION = '2.4.1';
+export const APP_VERSION = '2.5.0';
 export const GITHUB_REPO = 'ccjk45415/yijie-teaparty';
 
 export type AgentEngineType = 'antigravity' | 'codex' | 'claudeCode' | 'dshOpenCode' | 'customApi' | 'dshCli';
@@ -276,6 +276,10 @@ export interface AppSettings {
   orchestrateMaxReworkRounds?: number;
   interjectMode?: 'queue' | 'interrupt';
   engineTransportMode?: 'acp' | 'cli';
+  allowCrossWorkspaceAccess?: boolean;
+  allowNormalChatAutoMention?: boolean;
+  enableGitWorktreeIsolation?: boolean;
+  autoVerifyCommand?: string;
   githubRepo?: string;
   lastUpdateCheckAt?: number;
   mcpServers?: McpServerConfig[];
@@ -360,6 +364,8 @@ export function createSeedState(): AppStateData {
       orchestrateMaxReworkRounds: 3,
       interjectMode: 'queue',
       engineTransportMode: 'acp',
+      enableGitWorktreeIsolation: true,
+      autoVerifyCommand: '',
       githubRepo: GITHUB_REPO,
       mcpServers: [],
       skillDirs: ['~/.dsh/skills', '~/.gemini/config/skills', '~/.yijie_teaparty/skills', '~/.claude/skills'],
@@ -429,6 +435,51 @@ declare global {
         codex: { running: boolean; sessions: number; activeTurns: number };
       }>;
       resetAcpSessions: () => Promise<{ ok: boolean }>;
+      readWorkspaceMemory: (workspace: string) => Promise<{ ok: boolean; content: string; filePath: string }>;
+      saveWorkspaceMemory: (workspace: string, content: string) => Promise<{ ok: boolean; filePath?: string; error?: string }>;
+      inspectGitWorkspace: (workspace: string) => Promise<{
+        isGit: boolean;
+        repoRoot?: string;
+        headSha?: string;
+        branch?: string;
+        dirty?: boolean;
+        reason?: string;
+      }>;
+      createParallelWorktrees: (
+        workspace: string,
+        agents: { id: string; name: string }[]
+      ) => Promise<{
+        ok: boolean;
+        skipped?: boolean;
+        reason?: string;
+        repoRoot?: string;
+        worktrees: {
+          agentId: string;
+          agentName: string;
+          worktreePath: string;
+          branchName: string;
+          repoRoot: string;
+          baseDir: string;
+        }[];
+      }>;
+      finalizeAndMergeWorktrees: (
+        workspace: string,
+        worktrees: any[]
+      ) => Promise<{
+        ok: boolean;
+        hasConflict?: boolean;
+        conflictedFiles?: string[];
+        details?: string[];
+        merged?: { agentName: string; files: string[] }[];
+        snapshot?: { id: string; repoRoot: string; headSha: string; branch: string; stashSha?: string; createdAt: string } | null;
+        summary?: string;
+      }>;
+      cleanupWorktrees: (workspace: string, worktrees: any[]) => Promise<{ ok: boolean }>;
+      rollbackWorkspace: (workspace: string, snapshot: any) => Promise<{ ok: boolean; message?: string; error?: string }>;
+      runVerifyCommand: (
+        workspace: string,
+        command: string
+      ) => Promise<{ ok: boolean; skipped?: boolean; exitCode?: number; durationMs?: number; output: string }>;
       runAgentTurn: (payload: any) => Promise<string>;
       cancelAllAgents: () => Promise<boolean>;
       resolveToolApproval: (id: string, approved: boolean) => Promise<boolean>;

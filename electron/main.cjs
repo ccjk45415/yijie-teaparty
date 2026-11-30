@@ -1,11 +1,73 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, Menu, Notification } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, Menu, Notification, safeStorage, protocol, net } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
+const { pathToFileURL } = require('url');
 const { spawn, execFile } = require('child_process');
 const crypto = require('crypto');
 const { DEFAULT_SKILL_DIRS, expandHome, scanLocalSkills, listDshProfiles, mcpManager } = require('./mcp_skills.cjs');
 const { AcpSessionManager } = require('./acp_manager.cjs');
+const worktreeManager = require('./worktree_manager.cjs');
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'teaparty-local',
+    privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true },
+  },
+]);
+
+const SECRET_PREFIX = 'enc:v1:';
+
+function encryptSecret(plain) {
+  const s = String(plain || '');
+  if (!s || s.startsWith(SECRET_PREFIX)) return s;
+  try {
+    if (safeStorage && safeStorage.isEncryptionAvailable()) {
+      return SECRET_PREFIX + safeStorage.encryptString(s).toString('base64');
+    }
+  } catch (_) {}
+  return s;
+}
+
+function decryptSecret(val) {
+  const s = String(val || '');
+  if (!s || !s.startsWith(SECRET_PREFIX)) return s;
+  try {
+    if (safeStorage && safeStorage.isEncryptionAvailable()) {
+      return safeStorage.decryptString(Buffer.from(s.slice(SECRET_PREFIX.length), 'base64'));
+    }
+  } catch (_) {}
+  return '';
+}
+
+function encryptStateForDisk(data) {
+  if (!data || typeof data !== 'object') return data;
+  const clone = JSON.parse(JSON.stringify(data));
+  if (Array.isArray(clone.agents)) {
+    for (const ag of clone.agents) {
+      if (ag && typeof ag.apiKey === 'string' && ag.apiKey.trim()) {
+        ag.apiKey = encryptSecret(ag.apiKey);
+      }
+    }
+  }
+  return clone;
+}
+
+function decryptStateFromDisk(data) {
+  let migratedPlain = false;
+  if (data && Array.isArray(data.agents)) {
+    for (const ag of data.agents) {
+      if (ag && typeof ag.apiKey === 'string' && ag.apiKey.trim()) {
+        if (ag.apiKey.startsWith(SECRET_PREFIX)) {
+          ag.apiKey = decryptSecret(ag.apiKey);
+        } else if (safeStorage && safeStorage.isEncryptionAvailable()) {
+          migratedPlain = true;
+        }
+      }
+    }
+  }
+  return { data, migratedPlain };
+}
 
 let mainWindow = null;
 const activeChildren = new Set();
@@ -322,8 +384,28 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
-      webSecurity: false,
+      sandbox: true,
+      webSecurity: true,
     },
+  });
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) {
+      shell.openExternal(url);
+    }
+    return { action: 'deny' };
+  });
+
+  mainWindow.webContents.on('will-navigate', (ev, url) => {
+    const devUrlCheck = process.env.VITE_DEV_SERVER_URL;
+    const isAllowedLocal =
+      url.startsWith('file://') ||
+      url.startsWith('teaparty-local://') ||
+      (devUrlCheck && url.startsWith(devUrlCheck));
+    if (!isAllowedLocal) {
+      ev.preventDefault();
+      if (/^https?:\/\//i.test(url)) shell.openExternal(url);
+    }
   });
 
   const devUrl = process.env.VITE_DEV_SERVER_URL;
@@ -367,6 +449,21 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  protocol.handle('teaparty-local', (req) => {
+    try {
+      const u = new URL(req.url);
+      let filePath = decodeURIComponent(u.pathname || '');
+      if (process.platform === 'win32') {
+        filePath = filePath.replace(/^\/([A-Za-z]:)/, '$1').replace(/\//g, '\\');
+      }
+      if (!filePath || !fs.existsSync(filePath)) {
+        return new Response('File Not Found', { status: 404 });
+      }
+      return net.fetch(pathToFileURL(filePath).toString());
+    } catch (e) {
+      return new Response(String(e?.message || 'Bad Request'), { status: 400 });
+    }
+  });
   createWindow();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
@@ -434,13 +531,23 @@ ipcMain.handle('state:load', async () => {
   try {
     const v2 = getDataFile();
     if (fs.existsSync(v2)) {
-      return JSON.parse(fs.readFileSync(v2, 'utf8'));
+      const raw = JSON.parse(fs.readFileSync(v2, 'utf8'));
+      const { data, migratedPlain } = decryptStateFromDisk(raw);
+      if (migratedPlain) {
+        try {
+          const tmp = v2 + '.tmp';
+          fs.writeFileSync(tmp, JSON.stringify(encryptStateForDisk(data), null, 2), 'utf8');
+          fs.renameSync(tmp, v2);
+        } catch (_) {}
+      }
+      return data;
     }
     const legacy = getLegacyFlutterStateFile();
     if (fs.existsSync(legacy)) {
       const migrated = JSON.parse(fs.readFileSync(legacy, 'utf8'));
-      fs.writeFileSync(v2, JSON.stringify(migrated, null, 2), 'utf8');
-      return migrated;
+      const { data } = decryptStateFromDisk(migrated);
+      fs.writeFileSync(v2, JSON.stringify(encryptStateForDisk(data), null, 2), 'utf8');
+      return data;
     }
   } catch (e) {
     console.error('load state failed:', e);
@@ -452,7 +559,8 @@ ipcMain.handle('state:save', async (_ev, data) => {
   try {
     const v2 = getDataFile();
     const tmp = v2 + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
+    const secured = encryptStateForDisk(data);
+    fs.writeFileSync(tmp, JSON.stringify(secured, null, 2), 'utf8');
     fs.renameSync(tmp, v2);
     return true;
   } catch (e) {
@@ -899,6 +1007,49 @@ ipcMain.handle('acp:reset', () => {
   return { ok: true };
 });
 
+ipcMain.handle('workspace:readMemory', (_ev, workspace) => {
+  const filePath = getWorkspaceMemoryPath(workspace);
+  if (!filePath) return { ok: false, content: '', filePath: '' };
+  return { ok: true, content: readWorkspaceMemoryText(workspace), filePath };
+});
+
+ipcMain.handle('workspace:saveMemory', (_ev, { workspace, content }) => {
+  try {
+    const filePath = getWorkspaceMemoryPath(workspace);
+    if (!filePath) return { ok: false, error: '当前群组尚未绑定有效的本地工作区目录' };
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, String(content || ''), 'utf8');
+    return { ok: true, filePath };
+  } catch (e) {
+    return { ok: false, error: String(e?.message || e) };
+  }
+});
+
+// ==================== Git Worktree 并发隔离、回滚与自动验收 IPC ====================
+ipcMain.handle('worktree:inspect', async (_ev, workspace) => {
+  return await worktreeManager.inspectGitWorkspace(workspace);
+});
+
+ipcMain.handle('worktree:createParallel', async (_ev, { workspace, agents }) => {
+  return await worktreeManager.createParallelWorktrees(workspace, agents || []);
+});
+
+ipcMain.handle('worktree:finalizeAndMerge', async (_ev, { workspace, worktrees }) => {
+  return await worktreeManager.finalizeAndMergeWorktrees(workspace, worktrees || []);
+});
+
+ipcMain.handle('worktree:cleanup', async (_ev, { workspace, worktrees }) => {
+  return await worktreeManager.cleanupWorktrees(workspace, worktrees || []);
+});
+
+ipcMain.handle('worktree:rollback', async (_ev, { workspace, snapshot }) => {
+  return await worktreeManager.rollbackWorkspace(workspace, snapshot);
+});
+
+ipcMain.handle('workspace:runVerify', async (_ev, { workspace, command }) => {
+  return await worktreeManager.runVerifyCommand(workspace, command);
+});
+
 // ==================== 官方账号一键检测 / 安装 / 登录 IPC ====================
 function checkCmdVersion(exe, args = ['--version']) {
   return new Promise((resolve) => {
@@ -1226,10 +1377,49 @@ function buildOpenAiTools(skills = {}) {
   return tools;
 }
 
-function resolveWorkspacePath(raw, workspace) {
-  const base = workspace && fs.existsSync(workspace) ? workspace : process.cwd();
-  if (!raw || !String(raw).trim()) return base;
-  return path.isAbsolute(raw) ? raw : path.resolve(base, raw);
+function isSystemSensitivePath(targetPath) {
+  const norm = path.resolve(String(targetPath || '')).toLowerCase();
+  if (process.platform === 'win32') {
+    return (
+      norm.startsWith('c:\\windows') ||
+      norm.startsWith('c:\\program files') ||
+      norm.startsWith('c:\\programdata') ||
+      norm === 'c:\\'
+    );
+  }
+  return norm.startsWith('/etc') || norm.startsWith('/usr') || norm.startsWith('/bin') || norm.startsWith('/sbin') || norm.startsWith('/system');
+}
+
+function resolveWorkspacePath(raw, workspace, opts = {}) {
+  const hasWs = Boolean(workspace && fs.existsSync(workspace));
+  const base = hasWs ? path.resolve(workspace) : process.cwd();
+  const target = !raw || !String(raw).trim() ? base : path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(base, raw);
+  if (opts.forWrite && isSystemSensitivePath(target)) {
+    throw new Error(`安全沙盒已拦截：禁止向系统敏感目录写入 (${target})`);
+  }
+  if (hasWs && !opts.allowCrossWorkspace) {
+    const rel = path.relative(base, target);
+    const outside = rel.startsWith('..') || path.isAbsolute(rel);
+    if (outside) {
+      throw new Error(`安全沙盒已拦截：禁止越权访问工作区之外的路径 (${target})`);
+    }
+  }
+  return target;
+}
+
+function getWorkspaceMemoryPath(workspace) {
+  if (!workspace || !fs.existsSync(workspace)) return null;
+  return path.join(path.resolve(workspace), '.yijie', 'MEMORY.md');
+}
+
+function readWorkspaceMemoryText(workspace) {
+  try {
+    const p = getWorkspaceMemoryPath(workspace);
+    if (p && fs.existsSync(p)) {
+      return fs.readFileSync(p, 'utf8').trim().slice(0, 8000);
+    }
+  } catch (_) {}
+  return '';
 }
 
 function isWriteTool(name) {
@@ -1298,36 +1488,40 @@ function executeLocalTool(name, args, workspace, settings) {
       if (name === 'read_local_skill') {
         const query = String(args.skill || '').trim();
         if (!query) return resolve('错误：请提供技能名称或路径');
-        if (fs.existsSync(query)) {
-          return resolve(fs.readFileSync(query, 'utf8').slice(0, 16000));
-        }
         const all = scanLocalSkills(settings?.skillDirs || DEFAULT_SKILL_DIRS);
         const disabled = new Set(settings?.disabledSkillIds || []);
         const hit = all.find(
           (s) =>
             !disabled.has(s.id) &&
             (s.name.toLowerCase() === query.toLowerCase() ||
-              s.filePath.toLowerCase() === query.toLowerCase() ||
+              path.resolve(s.filePath).toLowerCase() === path.resolve(query).toLowerCase() ||
               s.name.toLowerCase().includes(query.toLowerCase()))
         );
-        if (!hit) return resolve(`未找到匹配的本地技能：${query}`);
+        if (!hit) return resolve(`安全沙盒提示：未在已挂载的白名单技能目录中找到「${query}」`);
         return resolve(`# 本地技能：${hit.name}\n路径：${hit.filePath}\n\n${fs.readFileSync(hit.filePath, 'utf8').slice(0, 16000)}`);
       }
       if (name === 'fs_list_dir') {
-        const target = resolveWorkspacePath(args.path, workspace);
+        const target = resolveWorkspacePath(args.path, workspace, {
+          allowCrossWorkspace: Boolean(settings?.allowCrossWorkspaceAccess),
+        });
         if (!fs.existsSync(target)) return resolve(`错误：目录不存在 (${target})`);
         const entries = fs.readdirSync(target, { withFileTypes: true }).slice(0, 120);
         const lines = entries.map((e) => `${e.isDirectory() ? '[DIR] ' : '[FILE]'} ${e.name}`).sort();
         return resolve(`目录 ${target} (${lines.length} 项):\n${lines.join('\n')}`);
       }
       if (name === 'fs_read_file') {
-        const target = resolveWorkspacePath(args.path, workspace);
+        const target = resolveWorkspacePath(args.path, workspace, {
+          allowCrossWorkspace: Boolean(settings?.allowCrossWorkspaceAccess),
+        });
         if (!fs.existsSync(target)) return resolve(`错误：文件不存在 (${target})`);
         const text = fs.readFileSync(target, 'utf8');
         return resolve(text.length > 16000 ? `${text.slice(0, 16000)}\n...[已截断]` : text);
       }
       if (name === 'fs_write_file') {
-        const target = resolveWorkspacePath(args.path, workspace);
+        const target = resolveWorkspacePath(args.path, workspace, {
+          forWrite: true,
+          allowCrossWorkspace: Boolean(settings?.allowCrossWorkspaceAccess),
+        });
         fs.mkdirSync(path.dirname(target), { recursive: true });
         fs.writeFileSync(target, String(args.content ?? ''), 'utf8');
         return resolve(`已成功写入文件：${target}`);
@@ -1541,7 +1735,13 @@ function buildMountedSkillsPrompt(agent, settings) {
 function composeContextPrompt(agent, group, groupMembers, history, extraDirective, settings) {
   const recent = (history || []).slice(-24);
   const lines = [buildIdentityHeader(agent, group, groupMembers, settings)];
-  if (group.workspacePath) lines.push(`【绑定工作区】${group.workspacePath}`);
+  if (group.workspacePath) {
+    lines.push(`【绑定工作区】${group.workspacePath}`);
+    const projectMem = readWorkspaceMemoryText(group.workspacePath);
+    if (projectMem) {
+      lines.push(`【工作区持久化项目记忆 (.yijie/MEMORY.md)】\n${projectMem}`);
+    }
+  }
   if (agent.systemPrompt) lines.push(`【人设与风格补充】${agent.systemPrompt}`);
   const skillsHint = buildMountedSkillsPrompt(agent, settings);
   if (skillsHint) lines.push(skillsHint);

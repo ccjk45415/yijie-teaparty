@@ -1222,6 +1222,71 @@ export function SettingsModal({
                     </button>
                   </div>
                 </div>
+
+                {/* 防误触发 @队友 与 工作区安全沙盒边界 */}
+                <div className="p-3.5 rounded-xl bg-black/25 border border-white/10 space-y-3">
+                  <label className="flex items-center justify-between gap-3 cursor-pointer">
+                    <div>
+                      <div className="text-xs font-semibold text-white">普通聊天模式允许 AI 顺口 @队友 触发接话</div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        默认关闭：防止只 @某一位 AI 闲聊时，因她顺口提到 @其他队友 而额外消耗额度（自由茶话/接力互审不受影响）
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(form.allowNormalChatAutoMention)}
+                      onChange={(e) => setForm({ ...form, allowNormalChatAutoMention: e.target.checked })}
+                      className="w-4 h-4 accent-cyan-400 shrink-0"
+                    />
+                  </label>
+                  <div className="border-t border-white/10 pt-3">
+                    <label className="flex items-center justify-between gap-3 cursor-pointer">
+                      <div>
+                        <div className="text-xs font-semibold text-white">允许内置文件工具跨出绑定工作区访问</div>
+                        <div className="text-[11px] text-slate-400 mt-0.5">
+                          默认关闭（推荐）：严格将本地读写工具限制在当前绑定的工作区目录内，防止路径穿越误改外部文件
+                        </div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(form.allowCrossWorkspaceAccess)}
+                        onChange={(e) => setForm({ ...form, allowCrossWorkspaceAccess: e.target.checked })}
+                        className="w-4 h-4 accent-amber-400 shrink-0"
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                {/* Git Worktree 并发隔离 & 自动构建/测试验收命令 */}
+                <div className="p-3.5 rounded-xl bg-black/25 border border-emerald-400/25 space-y-3">
+                  <label className="flex items-center justify-between gap-3 cursor-pointer">
+                    <div>
+                      <div className="text-xs font-semibold text-emerald-300">🌿 并行开发自动启用 Git Worktree 隔离（防同文件冲突）</div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        主控分工同时派出 ≥2 位 AI 修改 Git 工作区代码时，自动分配独立临时分支与目录，完工后自动检测冲突、合并并生成「一键回滚」快照
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={form.enableGitWorktreeIsolation ?? true}
+                      onChange={(e) => setForm({ ...form, enableGitWorktreeIsolation: e.target.checked })}
+                      className="w-4 h-4 accent-emerald-400 shrink-0"
+                    />
+                  </label>
+
+                  <div className="border-t border-white/10 pt-3">
+                    <div className="text-xs font-semibold text-white">✅ 自动构建 / 测试验收命令（可选）</div>
+                    <div className="text-[11px] text-slate-400 mt-0.5 mb-2">
+                      留空则跳过；填写后（如 `npm run build`、`npx tsc --noEmit`、`pytest`），主控分工交付前会自动在工作区执行并将结果反馈给队长验收
+                    </div>
+                    <input
+                      value={form.autoVerifyCommand || ''}
+                      onChange={(e) => setForm({ ...form, autoVerifyCommand: e.target.value })}
+                      placeholder="例如：npm run build 或 npx tsc --noEmit（留空不启用）"
+                      className="w-full px-3 py-2 rounded-xl bg-black/35 border border-white/15 focus:border-emerald-400 outline-none text-xs font-mono"
+                    />
+                  </div>
+                </div>
               </>
             )}
 
@@ -2642,6 +2707,94 @@ export function AgentProfileModal({
             className="px-4 py-2 rounded-xl text-xs font-bold text-slate-950 cursor-pointer hover:opacity-90"
           >
             {tr(language, 'profileEditBtn')}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function ProjectMemoryModal({
+  workspacePath,
+  onClose,
+}: {
+  workspacePath: string;
+  onClose: () => void;
+}) {
+  const [content, setContent] = useState('');
+  const [filePath, setFilePath] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [msg, setMsg] = useState('');
+
+  useEffect(() => {
+    setLoading(true);
+    window.teaparty
+      .readWorkspaceMemory(workspacePath)
+      .then((res) => {
+        if (res) {
+          setContent(res.content || '');
+          setFilePath(res.filePath || '');
+        }
+      })
+      .finally(() => setLoading(false));
+  }, [workspacePath]);
+
+  const handleSave = async () => {
+    setSaving(true);
+    setMsg('');
+    const res = await window.teaparty.saveWorkspaceMemory(workspacePath, content);
+    setSaving(false);
+    if (res?.ok) {
+      setMsg('✓ 已保存至 .yijie/MEMORY.md，全员 AI 下轮发言即自动生效');
+    } else {
+      setMsg(`保存失败：${res?.error || '未知错误'}`);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-4">
+      <div className="liquid-glass rounded-2xl w-[640px] max-h-[85vh] flex flex-col p-5 border border-violet-400/40">
+        <div className="flex items-center justify-between pb-3 border-b border-white/10">
+          <div>
+            <div className="font-bold text-base text-white">🧠 持久化项目记忆 (.yijie/MEMORY.md)</div>
+            <div className="text-[11px] text-slate-400 mt-0.5 truncate max-w-[520px]" title={filePath || workspacePath}>
+              {filePath || `${workspacePath}\\.yijie\\MEMORY.md`}
+            </div>
+          </div>
+          <button onClick={onClose} className="p-1 text-slate-400 hover:text-white cursor-pointer">
+            <X size={18} />
+          </button>
+        </div>
+
+        <div className="py-3 flex-1 flex flex-col gap-2 min-h-0">
+          <div className="text-xs text-slate-300 leading-relaxed">
+            写在这里的技术栈、目录规范、核心架构决策会随工作区持久化保存；**清空聊天或新建群绑定此工作区时，所有 AI 都会自动读取这份记忆**，告别重复交代背景。
+          </div>
+          {loading ? (
+            <div className="flex-1 flex items-center justify-center text-xs text-slate-400 py-10">正在读取项目记忆...</div>
+          ) : (
+            <textarea
+              value={content}
+              onChange={(e) => setContent(e.target.value)}
+              rows={13}
+              placeholder={`# 项目背景与架构约定\n- 技术栈：\n- 核心目录说明：\n- 编码与命名规范：\n- 重要历史决策与踩坑记录：`}
+              className="w-full flex-1 px-3.5 py-2.5 rounded-xl bg-black/35 border border-white/15 focus:border-violet-400 outline-none text-xs leading-relaxed font-mono resize-none"
+            />
+          )}
+          {msg && <div className="text-xs text-emerald-300">{msg}</div>}
+        </div>
+
+        <div className="flex items-center justify-end gap-2 pt-3 border-t border-white/10">
+          <button onClick={onClose} className="px-4 py-2 rounded-xl text-xs text-slate-300 hover:bg-white/5 cursor-pointer">
+            关闭
+          </button>
+          <button
+            disabled={saving || loading}
+            onClick={handleSave}
+            className="px-4 py-2 rounded-xl text-xs font-bold bg-violet-400 text-slate-950 hover:opacity-90 disabled:opacity-50 cursor-pointer"
+          >
+            {saving ? '保存中...' : '保存项目记忆'}
           </button>
         </div>
       </div>

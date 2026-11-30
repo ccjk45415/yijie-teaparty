@@ -156,7 +156,12 @@ export function FilePreviewPane({
       {kind === 'html' && (
         <iframe
           key={`${filePath}-${reloadKey}`}
-          src={`file:///${filePath.replace(/\\/g, '/')}`}
+          src={`teaparty-local://local/${filePath
+            .replace(/\\/g, '/')
+            .split('/')
+            .map((seg, i) => (i === 0 && /^[A-Za-z]:$/.test(seg) ? seg : encodeURIComponent(seg)))
+            .join('/')}`}
+          sandbox="allow-scripts allow-forms allow-modals allow-popups allow-same-origin"
           className="flex-1 w-full rounded-xl bg-white border border-white/15"
           title="HTML Preview"
         />
@@ -175,23 +180,23 @@ export function FilePreviewPane({
       )}
 
       {(kind === 'textCode' || kind === 'script') && (
-        <div className="flex-1 min-h-0 flex flex-col rounded-xl bg-[#070b16] border border-white/10 overflow-hidden">
+        <div className="preview-code-box flex-1 min-h-0 flex flex-col rounded-xl bg-[#0d1324] border border-white/10 overflow-hidden">
           {loading ? (
-            <div className="flex-1 flex items-center justify-center text-xs text-slate-400">正在读取文件内容...</div>
+            <div className="flex-1 flex items-center justify-center text-xs preview-code-muted">正在读取文件内容...</div>
           ) : textData?.error ? (
             <div className="flex-1 flex items-center justify-center text-xs text-rose-300 px-4 text-center">
               {textData.error}
             </div>
           ) : (
             <>
-              <div className="px-3 py-1.5 bg-white/5 border-b border-white/10 flex items-center justify-between text-[10.5px] text-slate-400 font-mono">
+              <div className="preview-code-header px-3 py-1.5 bg-white/5 border-b border-white/10 flex items-center justify-between text-[10.5px] font-mono">
                 <span className="truncate">{filePath}</span>
                 <span className="shrink-0 ml-2">
                   {textData?.size != null ? `${(textData.size / 1024).toFixed(1)} KB` : ''}
                   {textData?.truncated ? ' (仅预览前 512KB)' : ''}
                 </span>
               </div>
-              <pre className="flex-1 overflow-auto p-3 text-[12px] leading-relaxed font-mono text-slate-200 select-text m-0">
+              <pre className="preview-code-pre flex-1 overflow-auto p-3 text-[12px] leading-relaxed font-mono select-text m-0">
                 <code dangerouslySetInnerHTML={{ __html: highlightedHtml }} />
               </pre>
             </>

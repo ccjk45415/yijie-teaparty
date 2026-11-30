@@ -45,6 +45,15 @@ contextBridge.exposeInMainWorld('teaparty', {
   getAgentQuota: (agent, settings) => ipcRenderer.invoke('agent:getQuota', { agent, settings }),
   getAcpStatus: () => ipcRenderer.invoke('acp:status'),
   resetAcpSessions: () => ipcRenderer.invoke('acp:reset'),
+  readWorkspaceMemory: (workspace) => ipcRenderer.invoke('workspace:readMemory', workspace),
+  saveWorkspaceMemory: (workspace, content) => ipcRenderer.invoke('workspace:saveMemory', { workspace, content }),
+  inspectGitWorkspace: (workspace) => ipcRenderer.invoke('worktree:inspect', workspace),
+  createParallelWorktrees: (workspace, agents) => ipcRenderer.invoke('worktree:createParallel', { workspace, agents }),
+  finalizeAndMergeWorktrees: (workspace, worktrees) =>
+    ipcRenderer.invoke('worktree:finalizeAndMerge', { workspace, worktrees }),
+  cleanupWorktrees: (workspace, worktrees) => ipcRenderer.invoke('worktree:cleanup', { workspace, worktrees }),
+  rollbackWorkspace: (workspace, snapshot) => ipcRenderer.invoke('worktree:rollback', { workspace, snapshot }),
+  runVerifyCommand: (workspace, command) => ipcRenderer.invoke('workspace:runVerify', { workspace, command }),
 
   // 运行单个智能体（流式事件通过 onAgentEvent 推送）
   runAgentTurn: (payload) => ipcRenderer.invoke('agent:runTurn', payload),
