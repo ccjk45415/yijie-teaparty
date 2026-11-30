@@ -1,6 +1,6 @@
 import type { AppLanguage } from './i18n';
 
-export const APP_VERSION = '2.9.1';
+export const APP_VERSION = '3.0.0';
 export const GITHUB_REPO = 'ccjk45415/yijie-teaparty';
 
 export type AgentEngineType = 'antigravity' | 'codex' | 'claudeCode' | 'dshOpenCode' | 'customApi' | 'dshCli';
@@ -285,6 +285,7 @@ export interface AppSettings {
   autoVerifyCommand?: string;
   autoVerifyTimeoutSec?: number;
   strictVerifyGate?: boolean;
+  confirmDagPlanBeforeRun?: boolean;
   githubRepo?: string;
   lastUpdateCheckAt?: number;
   mcpServers?: McpServerConfig[];
@@ -531,6 +532,32 @@ declare global {
         error?: string;
       }>;
       listRollbackSnapshots: (workspace: string) => Promise<any[]>;
+      unpinRollbackSnapshot: (workspace: string, snapshotId?: string) => Promise<{ ok: boolean; changed?: boolean; error?: string }>;
+      getWorkspaceGitDiff: (
+        workspace: string,
+        baseSha?: string
+      ) => Promise<{
+        ok: boolean;
+        error?: string;
+        modeLabel?: string;
+        summary?: string;
+        files: { file: string; additions: number; deletions: number; patch: string; isNew?: boolean; truncated?: boolean }[];
+      }>;
+      getUsageStats: () => Promise<{
+        today: {
+          totalCalls: number;
+          totalTokensIn: number;
+          totalTokensOut: number;
+          byModel: { engineType: string; modelName: string; calls: number; tokensIn: number; tokensOut: number; lastTs: number }[];
+        };
+        week: {
+          totalCalls: number;
+          totalTokensIn: number;
+          totalTokensOut: number;
+          byModel: { engineType: string; modelName: string; calls: number; tokensIn: number; tokensOut: number; lastTs: number }[];
+        };
+        totalRecorded: number;
+      }>;
       saveDagRunState: (workspace: string, state: any) => Promise<{ ok: boolean; error?: string }>;
       loadDagRunState: (workspace: string) => Promise<{
         groupId: string;

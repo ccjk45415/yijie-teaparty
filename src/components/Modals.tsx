@@ -27,6 +27,8 @@ import {
   KeyRound,
 } from 'lucide-react';
 import { playSkinSound, playThinkingSound } from '../soundEngine';
+import { UsageStatsCard } from './modals/UsageStatsCard';
+export { ProjectMemoryModal } from './modals/ProjectMemoryModal';
 import {
   AgentEngineType,
   AgentProfile,
@@ -1274,6 +1276,19 @@ export function SettingsModal({
                     />
                   </label>
 
+                  <label className="flex items-center justify-between gap-3 cursor-pointer border-t border-white/10 pt-3">
+                    <div>
+                      <div className="text-xs font-semibold text-cyan-300">{tr(lang, 'confirmDagPlanTitle')}</div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">{tr(lang, 'confirmDagPlanDesc')}</div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={form.confirmDagPlanBeforeRun ?? false}
+                      onChange={(e) => setForm({ ...form, confirmDagPlanBeforeRun: e.target.checked })}
+                      className="w-4 h-4 accent-cyan-400 shrink-0"
+                    />
+                  </label>
+
                   <div className="border-t border-white/10 pt-3">
                     <div className="text-xs font-semibold text-white">✅ 自动构建 / 测试验收命令（可选）</div>
                     <div className="text-[11px] text-slate-400 mt-0.5 mb-2">
@@ -1466,6 +1481,7 @@ export function SettingsModal({
 
             {tab === 'accounts' && (
               <div className="space-y-4">
+                <UsageStatsCard lang={lang} />
                 <div className="flex items-center justify-between">
                   <div>
                     <div className="text-xs font-bold text-cyan-300">官方订阅会员一键接入中心（免 API Key）</div>
@@ -2737,130 +2753,6 @@ export function AgentProfileModal({
           >
             {tr(language, 'profileEditBtn')}
           </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-export function ProjectMemoryModal({
-  workspacePath,
-  onClose,
-  onDistillMemory,
-}: {
-  workspacePath: string;
-  onClose: () => void;
-  onDistillMemory?: (currentMemory: string) => Promise<string>;
-}) {
-  const [content, setContent] = useState('');
-  const [filePath, setFilePath] = useState('');
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [distilling, setDistilling] = useState(false);
-  const [msg, setMsg] = useState('');
-
-  useEffect(() => {
-    setLoading(true);
-    window.teaparty
-      .readWorkspaceMemory(workspacePath)
-      .then((res) => {
-        if (res) {
-          setContent(res.content || '');
-          setFilePath(res.filePath || '');
-        }
-      })
-      .finally(() => setLoading(false));
-  }, [workspacePath]);
-
-  const handleSave = async () => {
-    setSaving(true);
-    setMsg('');
-    const res = await window.teaparty.saveWorkspaceMemory(workspacePath, content);
-    setSaving(false);
-    if (res?.ok) {
-      setMsg('✓ 已保存至 .yijie/MEMORY.md，全员 AI 下轮发言即自动生效');
-    } else {
-      setMsg(`保存失败：${res?.error || '未知错误'}`);
-    }
-  };
-
-  const handleDistill = async () => {
-    if (!onDistillMemory || distilling) return;
-    setDistilling(true);
-    setMsg('正在由 AI 提炼本群近期架构决策、接口约定与踩坑记录...');
-    try {
-      const refined = await onDistillMemory(content);
-      if (refined && refined.trim()) {
-        setContent(refined.trim());
-        setMsg('✨ 已完成语义提炼并更新到下方编辑框，确认无误后点击「保存项目记忆」即可生效');
-      } else {
-        setMsg('未提炼出新的有效记忆内容（请确认群内已有对话与可用 AI）');
-      }
-    } catch (e: any) {
-      setMsg(`提炼失败：${e?.message || '未知错误'}`);
-    } finally {
-      setDistilling(false);
-    }
-  };
-
-  return (
-    <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="liquid-glass rounded-2xl w-[640px] max-h-[85vh] flex flex-col p-5 border border-violet-400/40">
-        <div className="flex items-center justify-between pb-3 border-b border-white/10">
-          <div>
-            <div className="font-bold text-base text-white">🧠 持久化项目记忆 (.yijie/MEMORY.md)</div>
-            <div className="text-[11px] text-slate-400 mt-0.5 truncate max-w-[520px]" title={filePath || workspacePath}>
-              {filePath || `${workspacePath}\\.yijie\\MEMORY.md`}
-            </div>
-          </div>
-          <button onClick={onClose} className="p-1 text-slate-400 hover:text-white cursor-pointer">
-            <X size={18} />
-          </button>
-        </div>
-
-        <div className="py-3 flex-1 flex flex-col gap-2 min-h-0">
-          <div className="text-xs text-slate-300 leading-relaxed">
-            写在这里的技术栈、目录规范、核心架构决策会随工作区持久化保存；**清空聊天或新建群绑定此工作区时，所有 AI 都会自动读取这份记忆**，告别重复交代背景。
-          </div>
-          {loading ? (
-            <div className="flex-1 flex items-center justify-center text-xs text-slate-400 py-10">正在读取项目记忆...</div>
-          ) : (
-            <textarea
-              value={content}
-              onChange={(e) => setContent(e.target.value)}
-              rows={13}
-              placeholder={`# 项目背景与架构约定\n- 技术栈：\n- 核心目录说明：\n- 编码与命名规范：\n- 重要历史决策与踩坑记录：`}
-              className="w-full flex-1 px-3.5 py-2.5 rounded-xl bg-black/35 border border-white/15 focus:border-violet-400 outline-none text-xs leading-relaxed font-mono resize-none"
-            />
-          )}
-          {msg && <div className="text-xs text-emerald-300">{msg}</div>}
-        </div>
-
-        <div className="flex items-center justify-between gap-2 pt-3 border-t border-white/10">
-          {onDistillMemory ? (
-            <button
-              disabled={distilling || loading || saving}
-              onClick={handleDistill}
-              title="让 AI 自动把本群近期讨论的架构决策、接口规范与踩坑记录语义浓缩进项目记忆"
-              className="px-3.5 py-2 rounded-xl text-xs font-medium bg-cyan-500/20 border border-cyan-400/40 text-cyan-200 hover:bg-cyan-500/30 disabled:opacity-50 cursor-pointer"
-            >
-              {distilling ? '✨ AI 语义提炼中...' : '✨ AI 一键提炼群聊记忆'}
-            </button>
-          ) : (
-            <div />
-          )}
-          <div className="flex items-center gap-2">
-            <button onClick={onClose} className="px-4 py-2 rounded-xl text-xs text-slate-300 hover:bg-white/5 cursor-pointer">
-              关闭
-            </button>
-            <button
-              disabled={saving || loading || distilling}
-              onClick={handleSave}
-              className="px-4 py-2 rounded-xl text-xs font-bold bg-violet-400 text-slate-950 hover:opacity-90 disabled:opacity-50 cursor-pointer"
-            >
-              {saving ? '保存中...' : '保存项目记忆'}
-            </button>
-          </div>
         </div>
       </div>
     </div>

@@ -1,5 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { parseTaskDirectives, buildDagWaves } from './utils/taskDag.mjs';
+import { GitDiffModal } from './components/modals/GitDiffModal';
+import { SnapshotHistoryMenu } from './components/modals/SnapshotHistoryMenu';
+import { DagPlanApprovalModal, DagPlanPreviewWaveItem } from './components/modals/DagPlanApprovalModal';
 import {
   Sparkles,
   PlusCircle,
@@ -71,6 +74,11 @@ export default function App() {
   const [settingsInitTab, setSettingsInitTab] = useState<'general' | 'workflow' | 'accounts' | 'appearance' | 'plugins' | 'about'>('general');
   const [showOnboarding, setShowOnboarding] = useState(false);
   const [showProjectMemory, setShowProjectMemory] = useState(false);
+  const [showGitDiff, setShowGitDiff] = useState(false);
+  const [pendingDagApproval, setPendingDagApproval] = useState<{
+    waves: DagPlanPreviewWaveItem[][];
+    resolve: (approved: boolean) => void;
+  } | null>(null);
   const [lastRollbackSnapshot, setLastRollbackSnapshot] = useState<{
     groupId: string;
     workspacePath: string;
@@ -782,30 +790,8 @@ export default function App() {
           return dag;
         };
 
-        let leaderReply = '';
-        if (!resumeDagState) {
-          leaderReply = await invokeSingleAgent(
-            leader,
-            group,
-            `你是本群【主控队长】。\n` +
-              `【你自己的实时配置】\n${leaderSelfInfo}\n` +
-              `【可调度的队友实时战力与官方额度档案】\n${roster || '（当前群内无其他队友）'}\n\n` +
-              `【智能按需分工、DAG 依赖调度与额度感知规则（务必严格遵守）】\n` +
-              `1. 评估任务难度，切忌杀鸡用牛刀：\n` +
-              `   - 极简问题（日常提问、简单概念、几行小改动）：你自己直接回答或解决即可，**不要输出任何 [TASK:...]**，不要打扰队友。\n` +
-              `   - 中等单一任务（单个独立模块/排查/脚本）：只需派给最匹配的 **1 位** 队友，不要无意义地派给所有人。\n` +
-              `   - 复杂多模块大任务：拆分成清晰子任务，**彼此独立的任务并行，有先后依赖的用 DAG 依赖声明**（例如先定架构/接口规范，再并行开发多模块，最后集成测试）。\n` +
-              `2. 按「当前真实模型实力 + 思考强度 + 实时剩余额度」动态派活（而非仅看名字）：\n` +
-              `   - 把最困难的架构、核心算法、复杂排错交给当前配置了更强高阶模型（且思考强度更高）的成员；\n` +
-              `   - **额度保护优先**：若某高阶模型标有「⚠️低额度保护」（剩余 ≤ 15%），请将其宝贵额度留给最核心的疑难问题，常规编码、文档、辅助脚本、轻量审查优先派给额度充裕的队友！\n` +
-              `3. 任务派发格式（每行一条）：\n` +
-              `   - 独立并行任务：[TASK:@队友名] 具体清晰的子任务要求\n` +
-              `   - 有先后依赖的分阶段 DAG 任务：[TASK:T1 @架构师] 制定接口规范，下一行 [TASK:T2 after:T1 @队友A] 开发核心模块，[TASK:T3 after:T1 @队友B] 开发界面，[TASK:T4 after:T2,T3 @队友C] 集成与联调验收\n` +
-              `   （系统会自动按拓扑波次调度：同一波次内不同队友真正并发执行并自动合并回主分支，下一波基于最新主分支继续开发！）`
-          );
-        }
-
-        // 整轮多波次主控任务开始前，先创建锁定保护的「整轮总事务回滚点」（pinned: true 永不被淘汰误删）
+        // 整轮多波次主控任务开始前（在队长分析发言之前！），先创建锁定保护的「整轮总事务回滚点」，
+        // 彻底防止队长分析需求时顺手修改文件导致无法回滚至初始状态！
         let runLevelSnapshot: any = resumeDagState?.runLevelSnapshot || null;
         if (!runLevelSnapshot && group.workspacePath && window.teaparty.createRollbackSnapshot) {
           try {
@@ -834,6 +820,29 @@ export default function App() {
               timestamp: new Date().toISOString(),
             });
           }
+        }
+
+        let leaderReply = '';
+        if (!resumeDagState) {
+          leaderReply = await invokeSingleAgent(
+            leader,
+            group,
+            `你是本群【主控队长】。\n` +
+              `【你自己的实时配置】\n${leaderSelfInfo}\n` +
+              `【可调度的队友实时战力与官方额度档案】\n${roster || '（当前群内无其他队友）'}\n\n` +
+              `【智能按需分工、DAG 依赖调度与额度感知规则（务必严格遵守）】\n` +
+              `1. 评估任务难度，切忌杀鸡用牛刀：\n` +
+              `   - 极简问题（日常提问、简单概念、几行小改动）：你自己直接回答或解决即可，**不要输出任何 [TASK:...]**，不要打扰队友。\n` +
+              `   - 中等单一任务（单个独立模块/排查/脚本）：只需派给最匹配的 **1 位** 队友，不要无意义地派给所有人。\n` +
+              `   - 复杂多模块大任务：拆分成清晰子任务，**彼此独立的任务并行，有先后依赖的用 DAG 依赖声明**（例如先定架构/接口规范，再并行开发多模块，最后集成测试）。\n` +
+              `2. 按「当前真实模型实力 + 思考强度 + 实时剩余额度」动态派活（而非仅看名字）：\n` +
+              `   - 把最困难的架构、核心算法、复杂排错交给当前配置了更强高阶模型（且思考强度更高）的成员；\n` +
+              `   - **额度保护优先**：若某高阶模型标有「⚠️低额度保护」（剩余 ≤ 15%），请将其宝贵额度留给最核心的疑难问题，常规编码、文档、辅助脚本、轻量审查优先派给额度充裕的队友！\n` +
+              `3. 任务派发格式（每行一条）：\n` +
+              `   - 独立并行任务：[TASK:@队友名] 具体清晰的子任务要求\n` +
+              `   - 有先后依赖的分阶段 DAG 任务：[TASK:T1 @架构师] 制定接口规范，下一行 [TASK:T2 after:T1 @队友A] 开发核心模块，[TASK:T3 after:T1 @队友B] 开发界面，[TASK:T4 after:T2,T3 @队友C] 集成与联调验收\n` +
+              `   （系统会自动按拓扑波次调度：同一波次内不同队友真正并发执行并自动合并回主分支，下一波基于最新主分支继续开发！）`
+          );
         }
 
         const isAgentReplyError = (reply: string) => {
@@ -1011,6 +1020,44 @@ export default function App() {
           };
           if (startWaveIdx === 0 && (dag.waves.length > 1 || Boolean(group.workspacePath))) {
             await persistDagProgress(0, 'waves');
+          }
+
+          // 可选「开工前先确认 DAG 计划」：用户开启后，展示清晰波次清单等待批准再开工
+          if (
+            startWaveIdx === 0 &&
+            reworkRound === 0 &&
+            Boolean(data.settings.confirmDagPlanBeforeRun) &&
+            !cancelledRef.current
+          ) {
+            const previewWaves: DagPlanPreviewWaveItem[][] = dag.waves.map((w) =>
+              w.map((it) => ({
+                dagId: it.dagId,
+                dependsOn: it.dependsOn,
+                wave: it.wave,
+                title: it.title,
+                assigneeName: it.ag.name,
+              }))
+            );
+            const approved = await new Promise<boolean>((resolve) => {
+              setPendingDagApproval({ waves: previewWaves, resolve });
+            });
+            setPendingDagApproval(null);
+            if (!approved || cancelledRef.current) {
+              appendMessage(group.id, {
+                id: crypto.randomUUID(),
+                groupId: group.id,
+                senderType: 'system',
+                senderId: 'system',
+                senderName: '茶话会中枢',
+                content: '⏹️ 你已取消本次 DAG 执行计划，未触发任何队友写入操作。',
+                timestamp: new Date().toISOString(),
+              });
+              if (group.workspacePath && window.teaparty.clearDagRunState) {
+                await window.teaparty.clearDagRunState(group.workspacePath).catch(() => {});
+                setResumableDag((prev) => (prev && prev.groupId === group.id ? null : prev));
+              }
+              break;
+            }
           }
 
           if (dag.waves.length > 1 || dag.hasDependencies) {
@@ -1487,13 +1534,18 @@ export default function App() {
 
           const hasExplicitTasks = /\[TASK:[^\]]*@[^\]]+\]/i.test(reviewReply);
           const saysRework = /需返工|打回|暂不交付|未通过/.test(reviewReply) && !/验收通过|已通过验收/.test(reviewReply);
-          // 统一门禁原则：无法确认成功（验收失败 / 合并冲突或异常 / 子任务失败），绝不允许宣告交付！
-          const hardBlockedByVerify = strictVerifyGate && (verifyFailed || waveAborted || waveTaskFailed);
+          const reviewErrored = isAgentReplyError(reviewReply);
+          // 统一门禁原则：无法确认成功（验收失败 / 合并冲突或异常 / 子任务失败 / 队长验收本身报错），绝不允许宣告交付！
+          const hardBlockedByVerify = strictVerifyGate && (verifyFailed || waveAborted || waveTaskFailed || reviewErrored);
 
           const clearCompletedDagState = async () => {
             if (group.workspacePath && window.teaparty.clearDagRunState) {
               await window.teaparty.clearDagRunState(group.workspacePath).catch(() => {});
               setResumableDag((prev) => (prev && prev.groupId === group.id ? null : prev));
+            }
+            // 交付完成后解除整轮总快照的 pinned 锁定，使其回归常规 12 条上限淘汰，防止长期磁盘堆积
+            if (runLevelSnapshot?.id && group.workspacePath && window.teaparty.unpinRollbackSnapshot) {
+              await window.teaparty.unpinRollbackSnapshot(group.workspacePath, runLevelSnapshot.id).catch(() => {});
             }
           };
 
@@ -1782,10 +1834,20 @@ export default function App() {
           {activeGroup.workspacePath && (
             <button
               onClick={() => setShowProjectMemory(true)}
-              title="查看或编辑本工作区的持久化项目记忆 (.yijie/MEMORY.md)"
+              title={tr(lang, 'memoryBtnTip')}
               className="no-drag flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-violet-500/15 border border-violet-400/35 hover:bg-violet-500/25 text-[11px] text-violet-200 cursor-pointer shrink-0"
             >
-              <span>🧠 项目记忆</span>
+              <span>{tr(lang, 'memoryBtn')}</span>
+            </button>
+          )}
+
+          {activeGroup.workspacePath && (
+            <button
+              onClick={() => setShowGitDiff(true)}
+              title={tr(lang, 'diffBtnTip')}
+              className="no-drag flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-500/15 border border-emerald-400/35 hover:bg-emerald-500/25 text-[11px] text-emerald-200 cursor-pointer shrink-0"
+            >
+              <span>{tr(lang, 'diffBtn')}</span>
             </button>
           )}
 
@@ -1819,16 +1881,16 @@ export default function App() {
             </div>
           )}
 
-          {lastRollbackSnapshot && lastRollbackSnapshot.groupId === activeGroup.id && (
-            <button
-              disabled={rollingBack}
-              onClick={async () => {
+          {activeGroup.workspacePath && lastRollbackSnapshot && lastRollbackSnapshot.groupId === activeGroup.id && (
+            <SnapshotHistoryMenu
+              workspacePath={activeGroup.workspacePath}
+              latestSummary={lastRollbackSnapshot.summary}
+              rollingBack={rollingBack}
+              lang={lang}
+              onRollbackTo={async (snap) => {
                 setRollingBack(true);
                 try {
-                  const res = await window.teaparty.rollbackWorkspace(
-                    lastRollbackSnapshot.workspacePath,
-                    lastRollbackSnapshot.snapshot
-                  );
+                  const res = await window.teaparty.rollbackWorkspace(activeGroup.workspacePath, snap);
                   appendMessage(activeGroup.id, {
                     id: crypto.randomUUID(),
                     groupId: activeGroup.id,
@@ -1838,16 +1900,11 @@ export default function App() {
                     content: res?.ok ? `↩️ ${res.message}` : `❌ 回滚失败：${res?.error || '未知错误'}`,
                     timestamp: new Date().toISOString(),
                   });
-                  if (res?.ok) setLastRollbackSnapshot(null);
                 } finally {
                   setRollingBack(false);
                 }
               }}
-              title={`${lastRollbackSnapshot.summary}（点击无损回滚至合并前快照）`}
-              className="no-drag flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-amber-500/20 border border-amber-400/50 hover:bg-amber-500/30 text-[11px] text-amber-200 font-medium cursor-pointer shrink-0 disabled:opacity-50"
-            >
-              <span>{rollingBack ? '回滚中...' : '↩️ 一键回滚'}</span>
-            </button>
+            />
           )}
 
           <div className="no-drag flex items-center gap-1 shrink-0">
@@ -2075,6 +2132,13 @@ export default function App() {
                 <FilePreviewPane
                   filePath={previewFilePath}
                   titleLabel={tr(lang, 'livePreviewTitle')}
+                  lang={lang}
+                  onSendRuntimeErrors={(fp, errs) => {
+                    handleSend(
+                      `我在内置预览舱运行 \`${fp}\` 时捕获到以下 ${errs.length} 条运行报错，请立即排查并修复：\n\`\`\`\n${errs.join('\n')}\n\`\`\``,
+                      []
+                    );
+                  }}
                   onClose={() => setPreviewFilePath(null)}
                 />
               ) : (
@@ -2527,6 +2591,7 @@ export default function App() {
       {showProjectMemory && activeGroup.workspacePath && (
         <ProjectMemoryModal
           workspacePath={activeGroup.workspacePath}
+          lang={lang}
           onClose={() => setShowProjectMemory(false)}
           onDistillMemory={async (currentMemory) => {
             const members = activeGroup.memberAgentIds
@@ -2560,6 +2625,24 @@ export default function App() {
             });
             return String(res || '').trim();
           }}
+        />
+      )}
+
+      {showGitDiff && activeGroup.workspacePath && (
+        <GitDiffModal
+          workspacePath={activeGroup.workspacePath}
+          baseSha={lastRollbackSnapshot?.groupId === activeGroup.id ? lastRollbackSnapshot.snapshot?.headSha : ''}
+          lang={lang}
+          onClose={() => setShowGitDiff(false)}
+        />
+      )}
+
+      {pendingDagApproval && (
+        <DagPlanApprovalModal
+          waves={pendingDagApproval.waves}
+          lang={lang}
+          onApprove={() => pendingDagApproval.resolve(true)}
+          onCancel={() => pendingDagApproval.resolve(false)}
         />
       )}
 

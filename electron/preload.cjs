@@ -58,6 +58,10 @@ contextBridge.exposeInMainWorld('teaparty', {
   createRollbackSnapshot: (workspace, summary, opts) =>
     ipcRenderer.invoke('worktree:createSnapshot', { workspace, summary, opts }),
   listRollbackSnapshots: (workspace) => ipcRenderer.invoke('worktree:listSnapshots', workspace),
+  unpinRollbackSnapshot: (workspace, snapshotId) =>
+    ipcRenderer.invoke('worktree:unpinSnapshot', { workspace, snapshotId }),
+  getWorkspaceGitDiff: (workspace, baseSha) => ipcRenderer.invoke('worktree:getGitDiff', { workspace, baseSha }),
+  getUsageStats: () => ipcRenderer.invoke('usage:getStats'),
   saveDagRunState: (workspace, state) => ipcRenderer.invoke('dag:saveRunState', { workspace, state }),
   loadDagRunState: (workspace) => ipcRenderer.invoke('dag:loadRunState', workspace),
   clearDagRunState: (workspace) => ipcRenderer.invoke('dag:clearRunState', workspace),

@@ -868,12 +868,142 @@ function runVerifyCommand(workspace, command, timeoutSec = 180) {
   });
 }
 
+async function unpinRollbackSnapshot(workspace, snapshotId) {
+  const info = await inspectGitWorkspace(workspace);
+  if (!info.isGit) return { ok: false, error: info.reason };
+  try {
+    const histFp = getSnapshotHistoryPath(info.repoRoot);
+    const history = readSnapshotHistoryRaw(info.repoRoot);
+    let changed = false;
+    for (const s of history) {
+      if (s && s.pinned && (!snapshotId || s.id === snapshotId)) {
+        s.pinned = false;
+        changed = true;
+      }
+    }
+    if (changed) {
+      const tmp = histFp + '.tmp';
+      fs.writeFileSync(tmp, JSON.stringify(history, null, 2), 'utf8');
+      fs.renameSync(tmp, histFp);
+    }
+    return { ok: true, changed };
+  } catch (e) {
+    return { ok: false, error: String(e?.message || e) };
+  }
+}
+
+/**
+ * 获取工作区 Git Diff（支持相对 baseSha 或当前未提交 + 最近一次合并提交的红绿行对比）。
+ */
+async function getWorkspaceGitDiff(workspace, baseSha = '') {
+  const info = await inspectGitWorkspace(workspace);
+  if (!info.isGit) {
+    return { ok: false, error: info.reason, files: [], summary: '' };
+  }
+  const repoRoot = info.repoRoot;
+  let modeLabel = '';
+  let diffArgs = ['diff', '--unified=3'];
+  let numstatArgs = ['diff', '--numstat'];
+
+  if (baseSha) {
+    const valid = await runGit(repoRoot, ['cat-file', '-e', `${baseSha}^{commit}`]);
+    if (valid.ok) {
+      diffArgs = ['diff', '--unified=3', baseSha];
+      numstatArgs = ['diff', '--numstat', baseSha];
+      modeLabel = `相对快照 ${baseSha.slice(0, 7)} 的全部变更`;
+    }
+  }
+
+  if (!modeLabel) {
+    if (info.dirty) {
+      diffArgs = ['diff', '--unified=3', 'HEAD'];
+      numstatArgs = ['diff', '--numstat', 'HEAD'];
+      modeLabel = '当前工作区未提交变更';
+    } else {
+      const hasPrev = await runGit(repoRoot, ['rev-parse', '--verify', 'HEAD~1']);
+      if (hasPrev.ok) {
+        diffArgs = ['diff', '--unified=3', 'HEAD~1', 'HEAD'];
+        numstatArgs = ['diff', '--numstat', 'HEAD~1', 'HEAD'];
+        modeLabel = '最近一次提交/合并变更 (HEAD~1..HEAD)';
+      } else {
+        modeLabel = '当前工作区暂无代码变更';
+        return { ok: true, modeLabel, files: [], untracked: [], summary: modeLabel };
+      }
+    }
+  }
+
+  const statRes = await runGit(repoRoot, numstatArgs);
+  const files = [];
+  if (statRes.ok && statRes.stdout) {
+    for (const line of statRes.stdout.split(/\r?\n/)) {
+      const parts = line.split('\t');
+      if (parts.length < 3) continue;
+      const additions = parts[0] === '-' ? 0 : Number(parts[0]) || 0;
+      const deletions = parts[1] === '-' ? 0 : Number(parts[1]) || 0;
+      const file = parts.slice(2).join('\t').trim();
+      if (!file) continue;
+      const fDiff = await runGit(repoRoot, [...diffArgs, '--', file]);
+      files.push({
+        file,
+        additions,
+        deletions,
+        patch: (fDiff.stdout || '').slice(0, 65536),
+        truncated: (fDiff.stdout || '').length > 65536,
+      });
+    }
+  }
+
+  // 附带未跟踪新文件预览（仅在非 HEAD~1 模式）
+  const untracked = [];
+  if (info.dirty) {
+    const st = await runGit(repoRoot, ['status', '--porcelain', '-uall']);
+    if (st.ok && st.stdout) {
+      for (const l of st.stdout.split(/\r?\n/)) {
+        if (!l.startsWith('?? ')) continue;
+        const rel = l.slice(3).trim();
+        if (!rel || rel.startsWith('.yijie/')) continue;
+        const abs = path.join(repoRoot, rel);
+        let preview = '';
+        try {
+          const stat = fs.statSync(abs);
+          if (stat.isFile() && stat.size <= 65536) {
+            preview = fs
+              .readFileSync(abs, 'utf8')
+              .split(/\r?\n/)
+              .map((row) => `+${row}`)
+              .join('\n');
+          }
+        } catch (_) {}
+        untracked.push({
+          file: rel,
+          additions: preview ? preview.split('\n').length : 0,
+          deletions: 0,
+          patch: preview || '+(新文件 / 二进制或超过 64KB)',
+          isNew: true,
+        });
+      }
+    }
+  }
+
+  const allFiles = [...files, ...untracked];
+  const totalAdd = allFiles.reduce((s, f) => s + f.additions, 0);
+  const totalDel = allFiles.reduce((s, f) => s + f.deletions, 0);
+  return {
+    ok: true,
+    modeLabel,
+    files: allFiles,
+    summary: `${modeLabel}：共 ${allFiles.length} 个文件（+${totalAdd} / -${totalDel}）`,
+  };
+}
+
 module.exports = {
   inspectGitWorkspace,
   createRollbackSnapshot,
   listRollbackSnapshots,
   loadLastRollbackSnapshot,
   clearLastRollbackSnapshot,
+  unpinRollbackSnapshot,
+  getWorkspaceGitDiff,
   rollbackWorkspace,
   saveDagRunState,
   loadDagRunState,

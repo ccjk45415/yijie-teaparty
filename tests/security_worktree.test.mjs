@@ -10,6 +10,7 @@ import { parseTaskDirectives, buildDagWaves } from '../src/utils/taskDag.mjs';
 const require = createRequire(import.meta.url);
 const worktreeManager = require('../electron/worktree_manager.cjs');
 const securityGuard = require('../electron/security_guard.cjs');
+const { createUsageLedgerService } = require('../electron/usage_ledger.cjs');
 
 function git(cwd, args) {
   return execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true }).trim();
@@ -618,6 +619,64 @@ test('DAG 断点原子写盘: 支持 verifying 阶段且无 .tmp 残留文件', 
     assert.equal(loaded.completedWaveCount, 2);
   } finally {
     fs.rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test('快照解锁: unpinRollbackSnapshot 解除锁定后允许回归常规淘汰', async () => {
+  const repo = makeTempGitRepo();
+  try {
+    const pSnap = await worktreeManager.createRollbackSnapshot(repo, 'pinned-root', { pinned: true, maxKeep: 2 });
+    assert.equal(pSnap.ok, true);
+    const unpinRes = await worktreeManager.unpinRollbackSnapshot(repo, pSnap.id);
+    assert.equal(unpinRes.ok, true);
+    assert.equal(unpinRes.changed, true);
+
+    await worktreeManager.createRollbackSnapshot(repo, 'n1', { maxKeep: 2 });
+    await worktreeManager.createRollbackSnapshot(repo, 'n2', { maxKeep: 2 });
+
+    const refs = git(repo, ['for-each-ref', '--format=%(refname)', 'refs/yijie/snapshots/'])
+      .split(/\r?\n/)
+      .filter(Boolean);
+    assert.equal(refs.includes(pSnap.gitRef), false, '解锁后超限的旧总快照应被正常淘汰');
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('代码 Diff 审阅: getWorkspaceGitDiff 返回修改文件与新增文件补丁', async () => {
+  const repo = makeTempGitRepo();
+  try {
+    fs.writeFileSync(path.join(repo, 'README.md'), '# Init\nAdded Line\n', 'utf8');
+    fs.writeFileSync(path.join(repo, 'brand_new.js'), 'console.log("hi");\n', 'utf8');
+
+    const diff = await worktreeManager.getWorkspaceGitDiff(repo);
+    assert.equal(diff.ok, true);
+    assert.equal(diff.files.length, 2);
+    const readmeDiff = diff.files.find((f) => f.file === 'README.md');
+    const newDiff = diff.files.find((f) => f.file === 'brand_new.js');
+    assert.ok(readmeDiff && readmeDiff.patch.includes('+Added Line'));
+    assert.ok(newDiff && newDiff.isNew && newDiff.patch.includes('+console.log("hi");'));
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('战力与用量统计: usage_ledger 准确聚合今日与近 7 天各模型调用次数与 Token', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yijie-usage-'));
+  try {
+    const svc = createUsageLedgerService(() => dir);
+    svc.recordUsageEvent('antigravity', 'a1', 'gemini-4-neon-high', 1200, 800);
+    svc.recordUsageEvent('antigravity', 'a1', 'gemini-4-neon-high', 1000, 500);
+    svc.recordUsageEvent('codex', 'a2', 'gpt-6.2-sol', 900, 400);
+
+    const stats = svc.getUsageStatsSummary();
+    assert.equal(stats.today.totalCalls, 3);
+    assert.equal(stats.today.totalTokensIn, 3100);
+    assert.equal(stats.today.totalTokensOut, 1700);
+    assert.equal(stats.today.byModel[0].modelName, 'gemini-4-neon-high');
+    assert.equal(stats.today.byModel[0].calls, 2);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 

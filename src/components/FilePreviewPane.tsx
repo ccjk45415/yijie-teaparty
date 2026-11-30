@@ -1,6 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import hljs from 'highlight.js';
-import { Copy, Check, ExternalLink, FolderOpen, Globe, Image as ImageIcon, FileCode2, X, RefreshCw } from 'lucide-react';
+import { Copy, Check, ExternalLink, FolderOpen, Globe, Image as ImageIcon, FileCode2, X, RefreshCw, Bug, Send } from 'lucide-react';
+import { AppLanguage, tr } from '../i18n';
 
 export type FileKind = 'html' | 'image' | 'textCode' | 'script' | 'binary';
 
@@ -27,10 +28,14 @@ export function classifyFile(fp: string): FileKind {
 export function FilePreviewPane({
   filePath,
   titleLabel,
+  lang,
+  onSendRuntimeErrors,
   onClose,
 }: {
   filePath: string;
   titleLabel: string;
+  lang?: AppLanguage;
+  onSendRuntimeErrors?: (filePath: string, errors: string[]) => void;
   onClose: () => void;
 }) {
   const kind = useMemo(() => classifyFile(filePath), [filePath]);
@@ -40,6 +45,51 @@ export function FilePreviewPane({
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
+  const [runtimeErrors, setRuntimeErrors] = useState<string[]>([]);
+  const [showErrorDetail, setShowErrorDetail] = useState(false);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+
+  useEffect(() => {
+    setRuntimeErrors([]);
+    setShowErrorDetail(false);
+  }, [filePath, reloadKey]);
+
+  const attachIframeErrorProbe = () => {
+    try {
+      const win = iframeRef.current?.contentWindow as any;
+      if (!win || win.__yijieErrorProbeAttached) return;
+      win.__yijieErrorProbeAttached = true;
+
+      const pushErr = (msg: string) => {
+        const clean = String(msg || '').trim().slice(0, 600);
+        if (!clean) return;
+        setRuntimeErrors((prev) => (prev.includes(clean) ? prev : [...prev.slice(-14), clean]));
+      };
+
+      win.addEventListener('error', (ev: any) => {
+        const loc = ev?.filename ? ` (${ev.filename.split('/').pop()}:${ev.lineno || 0}:${ev.colno || 0})` : '';
+        pushErr(`[Runtime Error] ${ev?.message || 'Script error'}${loc}`);
+      });
+
+      win.addEventListener('unhandledrejection', (ev: any) => {
+        const reason = ev?.reason?.stack || ev?.reason?.message || String(ev?.reason || 'Unhandled Promise Rejection');
+        pushErr(`[Promise Rejection] ${reason}`);
+      });
+
+      const origErr = win.console?.error;
+      if (typeof origErr === 'function') {
+        win.console.error = (...args: any[]) => {
+          try {
+            const text = args
+              .map((a) => (a instanceof Error ? a.stack || a.message : typeof a === 'object' ? JSON.stringify(a) : String(a)))
+              .join(' ');
+            pushErr(`[console.error] ${text}`);
+          } catch (_) {}
+          return origErr.apply(win.console, args);
+        };
+      }
+    } catch (_) {}
+  };
 
   useEffect(() => {
     let alive = true;
@@ -153,8 +203,53 @@ export function FilePreviewPane({
         </div>
       </div>
 
+      {kind === 'html' && runtimeErrors.length > 0 && (
+        <div className="rounded-xl bg-rose-500/15 border border-rose-400/40 px-2.5 py-2 space-y-1.5 shrink-0">
+          <div className="flex items-center justify-between gap-2">
+            <button
+              onClick={() => setShowErrorDetail((v) => !v)}
+              className="flex items-center gap-1.5 text-[11px] font-semibold text-rose-200 hover:text-white cursor-pointer truncate"
+            >
+              <Bug size={13} className="text-rose-400 shrink-0" />
+              <span>
+                {tr(lang, 'previewErrorsFound').replace('{n}', String(runtimeErrors.length))}
+              </span>
+            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {onSendRuntimeErrors && (
+                <button
+                  onClick={() => onSendRuntimeErrors(filePath, runtimeErrors)}
+                  className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-400 text-slate-950 font-bold text-[11px] hover:opacity-90 cursor-pointer"
+                >
+                  <Send size={11} />
+                  <span>{tr(lang, 'previewSendErrorsToAi')}</span>
+                </button>
+              )}
+              <button
+                onClick={() => setRuntimeErrors([])}
+                className="text-[11px] text-rose-200/70 hover:text-white px-1 cursor-pointer"
+                title={tr(lang, 'clearTip')}
+              >
+                ×
+              </button>
+            </div>
+          </div>
+          {showErrorDetail && (
+            <div className="max-h-28 overflow-auto rounded-lg bg-black/45 p-2 font-mono text-[10.5px] text-rose-200 space-y-1 select-text">
+              {runtimeErrors.map((err, i) => (
+                <div key={i} className="break-all border-b border-white/5 pb-1 last:border-0">
+                  {err}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {kind === 'html' && (
         <iframe
+          ref={iframeRef}
+          onLoad={attachIframeErrorProbe}
           key={`${filePath}-${reloadKey}`}
           src={`teaparty-local://local/${filePath
             .replace(/\\/g, '/')

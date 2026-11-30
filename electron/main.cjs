@@ -9,6 +9,8 @@ const { DEFAULT_SKILL_DIRS, expandHome, scanLocalSkills, listDshProfiles, mcpMan
 const { AcpSessionManager } = require('./acp_manager.cjs');
 const worktreeManager = require('./worktree_manager.cjs');
 const securityGuard = require('./security_guard.cjs');
+const { createUsageLedgerService } = require('./usage_ledger.cjs');
+const usageLedger = createUsageLedgerService(() => app.getPath('userData'));
 
 const authorizedPreviewRoots = new Set();
 const authorizedPreviewFiles = new Set();
@@ -128,42 +130,12 @@ function getDataFile() {
   return path.join(dir, 'yijie_teaparty_v2_state.json');
 }
 
-function getUsageLedgerFile() {
-  const dir = path.join(app.getPath('userData'));
-  fs.mkdirSync(dir, { recursive: true });
-  return path.join(dir, 'yijie_usage_ledger.json');
-}
-
 function loadUsageLedger() {
-  try {
-    const fp = getUsageLedgerFile();
-    if (fs.existsSync(fp)) {
-      const parsed = JSON.parse(fs.readFileSync(fp, 'utf8'));
-      if (parsed && Array.isArray(parsed.records)) return parsed;
-    }
-  } catch (_) {}
-  return { records: [], rateLimits: {} };
+  return usageLedger.loadUsageLedger();
 }
 
 function recordUsageEvent(engineType, agentId, modelName, tokensIn = 0, tokensOut = 0, rateLimitInfo = null) {
-  try {
-    const ledger = loadUsageLedger();
-    const now = Date.now();
-    const cutoff = now - 31 * 24 * 60 * 60 * 1000;
-    ledger.records = ledger.records.filter((r) => r && r.ts >= cutoff);
-    ledger.records.push({
-      ts: now,
-      engineType,
-      agentId,
-      modelName,
-      tokensIn: Number(tokensIn) || 0,
-      tokensOut: Number(tokensOut) || 0,
-    });
-    if (rateLimitInfo && typeof rateLimitInfo === 'object') {
-      ledger.rateLimits[engineType] = { ...rateLimitInfo, updatedAt: now };
-    }
-    fs.writeFileSync(getUsageLedgerFile(), JSON.stringify(ledger), 'utf8');
-  } catch (_) {}
+  return usageLedger.recordUsageEvent(engineType, agentId, modelName, tokensIn, tokensOut, rateLimitInfo);
 }
 
 function formatCountdown(isoOrSec) {
@@ -1110,6 +1082,18 @@ ipcMain.handle('worktree:createSnapshot', async (_ev, { workspace, summary, opts
 
 ipcMain.handle('worktree:listSnapshots', async (_ev, workspace) => {
   return await worktreeManager.listRollbackSnapshots(workspace);
+});
+
+ipcMain.handle('worktree:unpinSnapshot', async (_ev, { workspace, snapshotId }) => {
+  return await worktreeManager.unpinRollbackSnapshot(workspace, snapshotId);
+});
+
+ipcMain.handle('worktree:getGitDiff', async (_ev, { workspace, baseSha }) => {
+  return await worktreeManager.getWorkspaceGitDiff(workspace, baseSha || '');
+});
+
+ipcMain.handle('usage:getStats', async () => {
+  return usageLedger.getUsageStatsSummary();
 });
 
 ipcMain.handle('dag:saveRunState', async (_ev, { workspace, state }) => {
