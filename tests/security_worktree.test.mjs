@@ -448,4 +448,100 @@ test('自动验收命令: 超时时主动清理进程树并返回 timedOut=true'
   }
 });
 
+test('防 GC 双父提交: 单一 git ref 同时锚定工作区 treeSha 与暂存区 stagedTreeSha', async () => {
+  const repo = makeTempGitRepo();
+  try {
+    fs.writeFileSync(path.join(repo, 'staged.txt'), 'staged-content', 'utf8');
+    git(repo, ['add', 'staged.txt']);
+    fs.writeFileSync(path.join(repo, 'untracked.txt'), 'untracked-content', 'utf8');
+
+    const snap = await worktreeManager.createRollbackSnapshot(repo, '双父锚定测试');
+    assert.equal(snap.ok, true);
+    assert.ok(snap.snapshotCommitSha);
+    assert.ok(snap.stagedTreeSha);
+    assert.ok(snap.treeSha);
+
+    // 验证 snapshotCommitSha 确实是双父提交（HEAD + stagedCommit）
+    const parents = git(repo, ['rev-list', '--parents', '-n', '1', snap.snapshotCommitSha]).split(/\s+/);
+    assert.equal(parents.length, 3, `应包含 commit + 2 个父提交，实际: ${parents.join(' ')}`);
+
+    // 验证从 gitRef 出发同时可达 treeSha 与 stagedTreeSha，彻底防 Git GC
+    const reachable = git(repo, ['rev-list', '--objects', snap.gitRef]);
+    assert.ok(reachable.includes(snap.treeSha), 'gitRef 必须可达 treeSha');
+    assert.ok(reachable.includes(snap.stagedTreeSha), 'gitRef 必须可达 stagedTreeSha');
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('快照磁盘清理: 超过保留上限时自动淘汰并删除旧快照 Git ref', async () => {
+  const repo = makeTempGitRepo();
+  try {
+    const s1 = await worktreeManager.createRollbackSnapshot(repo, 'snap-1', { maxKeep: 2 });
+    const s2 = await worktreeManager.createRollbackSnapshot(repo, 'snap-2', { maxKeep: 2 });
+    const s3 = await worktreeManager.createRollbackSnapshot(repo, 'snap-3', { maxKeep: 2 });
+    assert.equal(s1.ok && s2.ok && s3.ok, true);
+
+    const refs = git(repo, ['for-each-ref', '--format=%(refname)', 'refs/yijie/snapshots/']).split(/\r?\n/).filter(Boolean);
+    assert.equal(refs.includes(s1.gitRef), false, '最旧的 s1 gitRef 应已被自动删除');
+    assert.equal(refs.includes(s2.gitRef), true);
+    assert.equal(refs.includes(s3.gitRef), true);
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('安全底线: 回滚前自动备份失败时立即中止回滚，绝不破坏当前工作区', async () => {
+  const repo = makeTempGitRepo();
+  try {
+    const snap = await worktreeManager.createRollbackSnapshot(repo, '基准快照');
+    assert.equal(snap.ok, true);
+
+    // 模拟当前工作区有用户新改动
+    fs.writeFileSync(path.join(repo, 'README.md'), '# User Important Work\n', 'utf8');
+
+    // 用同名目录占位 snapshots.json，人为触发备份元数据写盘失败
+    const histFp = path.join(repo, '.yijie', 'snapshots.json');
+    fs.unlinkSync(histFp);
+    fs.mkdirSync(histFp);
+
+    const rbRes = await worktreeManager.rollbackWorkspace(repo, snap);
+    assert.equal(rbRes.ok, false);
+    assert.match(rbRes.error, /备份失败/);
+    // 关键断言：工作区丝毫未被 reset --hard 破坏！
+    assert.equal(fs.readFileSync(path.join(repo, 'README.md'), 'utf8'), '# User Important Work\n');
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('DAG 断点续作: 持久化保存、读取与清理运行状态', () => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'yijie-dag-state-'));
+  try {
+    const saveRes = worktreeManager.saveDagRunState(ws, {
+      groupId: 'g1',
+      leaderAgentId: 'ag-leader',
+      completedWaveCount: 1,
+      totalWaves: 3,
+      waves: [
+        [{ dagId: 'T1', dependsOn: [], wave: 1, title: '架构', assigneeAgentId: 'a1', assigneeName: '架构师' }],
+        [{ dagId: 'T2', dependsOn: ['T1'], wave: 2, title: '核心', assigneeAgentId: 'a2', assigneeName: '成员A' }],
+        [{ dagId: 'T3', dependsOn: ['T2'], wave: 3, title: '测试', assigneeAgentId: 'a3', assigneeName: '测试' }],
+      ],
+    });
+    assert.equal(saveRes.ok, true);
+
+    const loaded = worktreeManager.loadDagRunState(ws);
+    assert.ok(loaded);
+    assert.equal(loaded.completedWaveCount, 1);
+    assert.equal(loaded.totalWaves, 3);
+    assert.equal(loaded.waves.length, 3);
+
+    worktreeManager.clearDagRunState(ws);
+    assert.equal(worktreeManager.loadDagRunState(ws), null);
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true });
+  }
+});
+
 

@@ -1112,6 +1112,18 @@ ipcMain.handle('worktree:listSnapshots', async (_ev, workspace) => {
   return await worktreeManager.listRollbackSnapshots(workspace);
 });
 
+ipcMain.handle('dag:saveRunState', async (_ev, { workspace, state }) => {
+  return worktreeManager.saveDagRunState(workspace, state);
+});
+
+ipcMain.handle('dag:loadRunState', async (_ev, workspace) => {
+  return worktreeManager.loadDagRunState(workspace);
+});
+
+ipcMain.handle('dag:clearRunState', async (_ev, workspace) => {
+  return worktreeManager.clearDagRunState(workspace);
+});
+
 ipcMain.handle('worktree:rollback', async (_ev, { workspace, snapshot }) => {
   return await worktreeManager.rollbackWorkspace(workspace, snapshot);
 });

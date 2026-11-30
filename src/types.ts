@@ -1,6 +1,6 @@
 import type { AppLanguage } from './i18n';
 
-export const APP_VERSION = '2.8.0';
+export const APP_VERSION = '2.9.0';
 export const GITHUB_REPO = 'ccjk45415/yijie-teaparty';
 
 export type AgentEngineType = 'antigravity' | 'codex' | 'claudeCode' | 'dshOpenCode' | 'customApi' | 'dshCli';
@@ -529,6 +529,24 @@ declare global {
         error?: string;
       }>;
       listRollbackSnapshots: (workspace: string) => Promise<any[]>;
+      saveDagRunState: (workspace: string, state: any) => Promise<{ ok: boolean; error?: string }>;
+      loadDagRunState: (workspace: string) => Promise<{
+        groupId: string;
+        leaderAgentId: string;
+        completedWaveCount: number;
+        totalWaves: number;
+        waves: {
+          dagId: string;
+          dependsOn: string[];
+          wave: number;
+          title: string;
+          assigneeAgentId: string;
+          assigneeName: string;
+        }[][];
+        runLevelSnapshot?: any;
+        updatedAt?: string;
+      } | null>;
+      clearDagRunState: (workspace: string) => Promise<{ ok: boolean; error?: string }>;
       rollbackWorkspace: (workspace: string, snapshot: any) => Promise<{ ok: boolean; message?: string; error?: string }>;
       loadLastRollbackSnapshot: (workspace: string) => Promise<{
         id: string;

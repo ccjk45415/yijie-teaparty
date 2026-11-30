@@ -80,21 +80,72 @@ function readSnapshotHistoryRaw(repoRoot) {
   }
 }
 
-function saveSnapshotMetadata(repoRoot, snapshot, opts = {}) {
+function getDagRunStatePath(workspace) {
+  return path.join(path.resolve(workspace), '.yijie', 'active_dag_run.json');
+}
+
+function saveDagRunState(workspace, state) {
+  try {
+    if (!workspace || !fs.existsSync(workspace)) return { ok: false, error: '工作区目录不存在' };
+    const fp = getDagRunStatePath(workspace);
+    fs.mkdirSync(path.dirname(fp), { recursive: true });
+    fs.writeFileSync(fp, JSON.stringify({ ...state, updatedAt: new Date().toISOString() }, null, 2), 'utf8');
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: String(e?.message || e) };
+  }
+}
+
+function loadDagRunState(workspace) {
+  try {
+    if (!workspace || !fs.existsSync(workspace)) return null;
+    const fp = getDagRunStatePath(workspace);
+    if (!fs.existsSync(fp)) return null;
+    const parsed = JSON.parse(fs.readFileSync(fp, 'utf8'));
+    if (!parsed || !Array.isArray(parsed.waves) || !parsed.waves.length) return null;
+    return parsed;
+  } catch (_) {
+    return null;
+  }
+}
+
+function clearDagRunState(workspace) {
+  try {
+    if (!workspace) return { ok: true };
+    const fp = getDagRunStatePath(workspace);
+    if (fs.existsSync(fp)) fs.unlinkSync(fp);
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: String(e?.message || e) };
+  }
+}
+
+async function saveSnapshotMetadata(repoRoot, snapshot, opts = {}) {
   try {
     const lastFp = getSnapshotFilePath(repoRoot);
     const histFp = getSnapshotHistoryPath(repoRoot);
     fs.mkdirSync(path.dirname(lastFp), { recursive: true });
 
+    const maxKeep = Math.max(2, Number(opts.maxKeep) || 12);
     const history = readSnapshotHistoryRaw(repoRoot).filter((s) => s && s.id !== snapshot.id);
     history.unshift(snapshot);
-    const trimmed = history.slice(0, 12);
+    const trimmed = history.slice(0, maxKeep);
+    const evicted = history.slice(maxKeep);
+
     fs.writeFileSync(histFp, JSON.stringify(trimmed, null, 2), 'utf8');
 
     if (opts.updateLatest !== false) {
       fs.writeFileSync(lastFp, JSON.stringify(snapshot, null, 2), 'utf8');
     }
-    return { ok: true };
+
+    // 同步清理被淘汰旧快照的 Git ref，彻底防止长期开发导致磁盘无限膨胀
+    for (const old of evicted) {
+      if (old && old.gitRef && String(old.gitRef).startsWith('refs/yijie/snapshots/')) {
+        await runGit(repoRoot, ['update-ref', '-d', old.gitRef]);
+      }
+    }
+
+    return { ok: true, evictedCount: evicted.length };
   } catch (e) {
     return { ok: false, error: String(e?.message || e) };
   }
@@ -184,11 +235,22 @@ async function createRollbackSnapshot(workspace, summary = '', opts = {}) {
         return { ok: false, error: `写入快照树对象失败：${treeRes.stderr || treeRes.stdout}` };
       }
       treeSha = treeRes.stdout;
-      const commitRes = await runGit(
-        info.repoRoot,
-        ['commit-tree', treeSha, '-p', info.headSha, '-m', `yijie-rollback-snapshot(${snapId})`],
-        30000
-      );
+      // 采用标准 Git Stash 双父提交结构：-p headSha -p stagedCommitSha
+      // 使单一 refs/yijie/snapshots/<id> 同时锚定工作区 treeSha 与暂存区 stagedTreeSha，100% 防 GC！
+      let commitArgs = ['commit-tree', treeSha, '-p', info.headSha];
+      if (stagedTreeSha) {
+        const stagedCommitRes = await runGit(
+          info.repoRoot,
+          ['commit-tree', stagedTreeSha, '-p', info.headSha, '-m', `yijie-staged-index(${snapId})`],
+          30000
+        );
+        if (!stagedCommitRes.ok || !stagedCommitRes.stdout) {
+          return { ok: false, error: `创建暂存区锚定提交失败：${stagedCommitRes.stderr || stagedCommitRes.stdout}` };
+        }
+        commitArgs.push('-p', stagedCommitRes.stdout);
+      }
+      commitArgs.push('-m', `yijie-rollback-snapshot(${snapId})`);
+      const commitRes = await runGit(info.repoRoot, commitArgs, 30000);
       if (!commitRes.ok || !commitRes.stdout) {
         return { ok: false, error: `创建快照提交对象失败：${commitRes.stderr || commitRes.stdout}` };
       }
@@ -223,7 +285,7 @@ async function createRollbackSnapshot(workspace, summary = '', opts = {}) {
     createdAt: new Date().toISOString(),
   };
 
-  const saved = saveSnapshotMetadata(info.repoRoot, snapshot, opts);
+  const saved = await saveSnapshotMetadata(info.repoRoot, snapshot, opts);
   if (!saved.ok) {
     return { ok: false, error: `持久化快照元数据失败：${saved.error}` };
   }
@@ -288,7 +350,14 @@ async function rollbackWorkspace(workspace, snapshot, opts = {}) {
   let preRollbackBackup = null;
   if (opts.backupBeforeRollback !== false) {
     const bk = await createRollbackSnapshot(repoRoot, `回滚前自动保护备份 (目标 ${snap.id})`, { updateLatest: false });
-    if (bk.ok) preRollbackBackup = bk;
+    if (!bk.ok) {
+      // 安全底线：回滚前备份失败立即中止回滚，绝不强行 reset --hard 破坏当前工作区！
+      return {
+        ok: false,
+        error: `回滚前自动保护备份失败，已中止回滚以保护当前工作区：${bk.error || '未知错误'}`,
+      };
+    }
+    preRollbackBackup = bk;
   }
 
   // 1. 重置 HEAD 与已跟踪文件
@@ -683,7 +752,7 @@ async function finalizeAndMergeWorktrees(workspace, worktrees, opts = {}) {
   const totalFiles = merged.reduce((sum, m) => sum + m.files.length, 0);
   const summary = `已无冲突合并 ${merged.length} 位 AI 的并行成果（共 ${totalFiles} 个文件），已记录多版本事务检查点。`;
   snapshot.summary = summary;
-  saveSnapshotMetadata(repoRoot, snapshot, { updateLatest: !opts.preserveRunSnapshot });
+  await saveSnapshotMetadata(repoRoot, snapshot, { updateLatest: !opts.preserveRunSnapshot });
 
   return {
     ok: true,
@@ -791,6 +860,9 @@ module.exports = {
   loadLastRollbackSnapshot,
   clearLastRollbackSnapshot,
   rollbackWorkspace,
+  saveDagRunState,
+  loadDagRunState,
+  clearDagRunState,
   checkpointWorkspaceWave,
   createParallelWorktrees,
   preserveOrCleanupWorktrees,

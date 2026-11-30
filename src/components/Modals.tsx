@@ -2746,14 +2746,17 @@ export function AgentProfileModal({
 export function ProjectMemoryModal({
   workspacePath,
   onClose,
+  onDistillMemory,
 }: {
   workspacePath: string;
   onClose: () => void;
+  onDistillMemory?: (currentMemory: string) => Promise<string>;
 }) {
   const [content, setContent] = useState('');
   const [filePath, setFilePath] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [distilling, setDistilling] = useState(false);
   const [msg, setMsg] = useState('');
 
   useEffect(() => {
@@ -2778,6 +2781,25 @@ export function ProjectMemoryModal({
       setMsg('✓ 已保存至 .yijie/MEMORY.md，全员 AI 下轮发言即自动生效');
     } else {
       setMsg(`保存失败：${res?.error || '未知错误'}`);
+    }
+  };
+
+  const handleDistill = async () => {
+    if (!onDistillMemory || distilling) return;
+    setDistilling(true);
+    setMsg('正在由 AI 提炼本群近期架构决策、接口约定与踩坑记录...');
+    try {
+      const refined = await onDistillMemory(content);
+      if (refined && refined.trim()) {
+        setContent(refined.trim());
+        setMsg('✨ 已完成语义提炼并更新到下方编辑框，确认无误后点击「保存项目记忆」即可生效');
+      } else {
+        setMsg('未提炼出新的有效记忆内容（请确认群内已有对话与可用 AI）');
+      }
+    } catch (e: any) {
+      setMsg(`提炼失败：${e?.message || '未知错误'}`);
+    } finally {
+      setDistilling(false);
     }
   };
 
@@ -2814,17 +2836,31 @@ export function ProjectMemoryModal({
           {msg && <div className="text-xs text-emerald-300">{msg}</div>}
         </div>
 
-        <div className="flex items-center justify-end gap-2 pt-3 border-t border-white/10">
-          <button onClick={onClose} className="px-4 py-2 rounded-xl text-xs text-slate-300 hover:bg-white/5 cursor-pointer">
-            关闭
-          </button>
-          <button
-            disabled={saving || loading}
-            onClick={handleSave}
-            className="px-4 py-2 rounded-xl text-xs font-bold bg-violet-400 text-slate-950 hover:opacity-90 disabled:opacity-50 cursor-pointer"
-          >
-            {saving ? '保存中...' : '保存项目记忆'}
-          </button>
+        <div className="flex items-center justify-between gap-2 pt-3 border-t border-white/10">
+          {onDistillMemory ? (
+            <button
+              disabled={distilling || loading || saving}
+              onClick={handleDistill}
+              title="让 AI 自动把本群近期讨论的架构决策、接口规范与踩坑记录语义浓缩进项目记忆"
+              className="px-3.5 py-2 rounded-xl text-xs font-medium bg-cyan-500/20 border border-cyan-400/40 text-cyan-200 hover:bg-cyan-500/30 disabled:opacity-50 cursor-pointer"
+            >
+              {distilling ? '✨ AI 语义提炼中...' : '✨ AI 一键提炼群聊记忆'}
+            </button>
+          ) : (
+            <div />
+          )}
+          <div className="flex items-center gap-2">
+            <button onClick={onClose} className="px-4 py-2 rounded-xl text-xs text-slate-300 hover:bg-white/5 cursor-pointer">
+              关闭
+            </button>
+            <button
+              disabled={saving || loading || distilling}
+              onClick={handleSave}
+              className="px-4 py-2 rounded-xl text-xs font-bold bg-violet-400 text-slate-950 hover:opacity-90 disabled:opacity-50 cursor-pointer"
+            >
+              {saving ? '保存中...' : '保存项目记忆'}
+            </button>
+          </div>
         </div>
       </div>
     </div>
