@@ -1,4 +1,4 @@
-const { execFile } = require('child_process');
+const { execFile, spawn } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -28,6 +28,21 @@ function runGit(cwd, args, timeout = 30000, extraEnv = null) {
   });
 }
 
+function killProcessTree(pid) {
+  if (!pid) return;
+  try {
+    if (process.platform === 'win32') {
+      execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => {});
+    } else {
+      try {
+        process.kill(-pid, 'SIGKILL');
+      } catch (_) {
+        process.kill(pid, 'SIGKILL');
+      }
+    }
+  } catch (_) {}
+}
+
 function ensureExcludePattern(gitDir, pattern) {
   try {
     const excludeFile = path.join(gitDir, 'info', 'exclude');
@@ -48,7 +63,10 @@ function saveSnapshotMetadata(repoRoot, snapshot) {
     const fp = getSnapshotFilePath(repoRoot);
     fs.mkdirSync(path.dirname(fp), { recursive: true });
     fs.writeFileSync(fp, JSON.stringify(snapshot, null, 2), 'utf8');
-  } catch (_) {}
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: String(e?.message || e) };
+  }
 }
 
 function clearLastRollbackSnapshot(workspace) {
@@ -60,6 +78,15 @@ function clearLastRollbackSnapshot(workspace) {
   } catch (e) {
     return { ok: false, error: String(e?.message || e) };
   }
+}
+
+function isTestFilePath(filePath) {
+  const norm = String(filePath || '').replace(/\\/g, '/').toLowerCase();
+  return (
+    /(^|\/)(tests?|__tests__|specs?)\//.test(norm) ||
+    /\.(test|spec)\.[a-z0-9]+$/.test(norm) ||
+    /(^|\/)test_[^/]+\.[a-z0-9]+$/.test(norm)
+  );
 }
 
 async function inspectGitWorkspace(workspace) {
@@ -88,8 +115,10 @@ async function inspectGitWorkspace(workspace) {
 }
 
 /**
- * 使用临时 GIT_INDEX_FILE 捕获完整工作区快照（包含已跟踪修改、暂存修改以及所有未跟踪文件），
- * 全程不修改当前工作区与真实索引，彻底解决 git stash create 遗漏未跟踪文件的问题。
+ * 事务级无损快照：
+ * 1) 读取真实索引的 stagedTreeSha，保留原本已暂存（staged）与未暂存（unstaged）的区别；
+ * 2) 使用临时 GIT_INDEX_FILE 捕获包含所有已跟踪修改与未跟踪文件的完整 treeSha；
+ * 3) 全程不改动当前工作区与真实索引，并持久化至 .yijie/last_snapshot.json。
  */
 async function createRollbackSnapshot(workspace, summary = '') {
   const info = await inspectGitWorkspace(workspace);
@@ -98,8 +127,15 @@ async function createRollbackSnapshot(workspace, summary = '') {
   ensureExcludePattern(info.gitDir, '.yijie/');
 
   let treeSha = '';
+  let stagedTreeSha = '';
   let snapshotCommitSha = '';
   if (info.dirty) {
+    // 捕获当前真实暂存区树对象（用于回滚时精确恢复 staged 状态）
+    const stagedRes = await runGit(info.repoRoot, ['write-tree']);
+    if (stagedRes.ok && stagedRes.stdout) {
+      stagedTreeSha = stagedRes.stdout;
+    }
+
     const tmpIndex = path.join(os.tmpdir(), `yijie-idx-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`);
     try {
       const realIndex = path.join(info.gitDir, 'index');
@@ -138,11 +174,15 @@ async function createRollbackSnapshot(workspace, summary = '') {
     branch: info.branch,
     dirty: info.dirty,
     treeSha,
+    stagedTreeSha,
     snapshotCommitSha,
     summary,
     createdAt: new Date().toISOString(),
   };
-  saveSnapshotMetadata(info.repoRoot, snapshot);
+  const saved = saveSnapshotMetadata(info.repoRoot, snapshot);
+  if (!saved.ok) {
+    snapshot.persistWarning = `快照元数据持久化失败：${saved.error}`;
+  }
   return snapshot;
 }
 
@@ -182,13 +222,13 @@ async function rollbackWorkspace(workspace, snapshot) {
     return { ok: false, error: `回滚 HEAD 失败：${reset.stderr || reset.stdout}` };
   }
 
-  // 2. 清理合并后引入的新未跟踪文件（保护 .yijie/ 记忆与元数据）
+  // 2. 清理合并后引入的新未跟踪文件（不带 -x，天然保留 .gitignore 忽略的构建产物与依赖，同时保护 .yijie/）
   const clean = await runGit(repoRoot, ['clean', '-fd', '-e', '.yijie/']);
   if (!clean.ok) {
     return { ok: false, error: `清理多余未跟踪文件失败：${clean.stderr || clean.stdout}` };
   }
 
-  // 3. 若快照前工作区存在未提交改动（含未跟踪文件），完整还原并严格校验每一步返回值
+  // 3. 若快照前存在未提交改动，精确还原工作区文件与原本的 staged/unstaged/untracked 三态
   if (snap.treeSha) {
     const readTree = await runGit(repoRoot, ['read-tree', snap.treeSha]);
     if (!readTree.ok) {
@@ -198,12 +238,18 @@ async function rollbackWorkspace(workspace, snapshot) {
     if (!checkout.ok) {
       return { ok: false, error: `还原快照工作区文件失败：${checkout.stderr || checkout.stdout}` };
     }
-    const unstage = await runGit(repoRoot, ['reset', '--mixed', snap.headSha]);
-    if (!unstage.ok) {
-      return { ok: false, error: `恢复暂存区状态失败：${unstage.stderr || unstage.stdout}` };
+    if (snap.stagedTreeSha) {
+      const restoreStage = await runGit(repoRoot, ['read-tree', snap.stagedTreeSha]);
+      if (!restoreStage.ok) {
+        return { ok: false, error: `还原暂存区状态失败：${restoreStage.stderr || restoreStage.stdout}` };
+      }
+    } else {
+      const unstage = await runGit(repoRoot, ['reset', '--mixed', snap.headSha]);
+      if (!unstage.ok) {
+        return { ok: false, error: `恢复暂存区状态失败：${unstage.stderr || unstage.stdout}` };
+      }
     }
   } else if (snap.stashSha) {
-    // 兼容旧版本快照格式，严格检查 stash apply 返回值
     const apply = await runGit(repoRoot, ['stash', 'apply', snap.stashSha]);
     if (!apply.ok) {
       return {
@@ -214,7 +260,7 @@ async function rollbackWorkspace(workspace, snapshot) {
   }
 
   clearLastRollbackSnapshot(repoRoot);
-  return { ok: true, message: `已完整无损回滚至快照 ${snap.headSha.slice(0, 7)}（含未跟踪文件状态）` };
+  return { ok: true, message: `已完整无损回滚至快照 ${snap.headSha.slice(0, 7)}（含暂存态与未跟踪文件）` };
 }
 
 async function createParallelWorktrees(workspace, agents) {
@@ -254,7 +300,7 @@ async function createParallelWorktrees(workspace, agents) {
 
 async function finalizeAndMergeWorktrees(workspace, worktrees) {
   if (!Array.isArray(worktrees) || !worktrees.length) {
-    return { ok: true, merged: [], conflictedFiles: [], summary: '' };
+    return { ok: true, merged: [], conflictedFiles: [], modifiedTestFiles: [], summary: '' };
   }
   const repoRoot = worktrees[0].repoRoot || workspace;
   const changedEntries = [];
@@ -262,27 +308,103 @@ async function finalizeAndMergeWorktrees(workspace, worktrees) {
   for (const wt of worktrees) {
     if (!fs.existsSync(wt.worktreePath)) continue;
 
-    // 1. 先检查是否有未提交改动，若有则自动暂存并提交
+    // 1. 严格检查 git status / add / commit：任何一步失败立即中止合并并保留 Worktree 现场，绝不清理丢代码！
     const st = await runGit(wt.worktreePath, ['status', '--porcelain', '-uall']);
+    if (!st.ok) {
+      return {
+        ok: false,
+        hasConflict: false,
+        preservedWorktrees: true,
+        conflictedFiles: [],
+        modifiedTestFiles: [],
+        details: [`检查 ${wt.agentName} 工作区状态失败（已保留现场）：${st.stderr || st.stdout}`, `保留目录：${wt.worktreePath}`],
+        worktrees,
+        summary: `检查 ${wt.agentName} 的 Git 状态失败，已中止合并并完整保留临时分支与目录以防成果丢失。`,
+      };
+    }
+
     if (st.stdout) {
-      await runGit(wt.worktreePath, ['add', '-A']);
+      const addRes = await runGit(wt.worktreePath, ['add', '-A']);
+      if (!addRes.ok) {
+        return {
+          ok: false,
+          hasConflict: false,
+          preservedWorktrees: true,
+          conflictedFiles: [],
+          modifiedTestFiles: [],
+          details: [`暂存 ${wt.agentName} 改动失败（已保留现场）：${addRes.stderr || addRes.stdout}`, `保留目录：${wt.worktreePath}`],
+          worktrees,
+          summary: `git add 失败，已停止自动清理并完整保留 ${wt.agentName} 的开发成果。`,
+        };
+      }
       const diffCached = await runGit(wt.worktreePath, ['diff', '--cached', '--name-only']);
+      if (!diffCached.ok) {
+        return {
+          ok: false,
+          hasConflict: false,
+          preservedWorktrees: true,
+          conflictedFiles: [],
+          modifiedTestFiles: [],
+          details: [`读取 ${wt.agentName} 暂存列表失败（已保留现场）：${diffCached.stderr || diffCached.stdout}`, `保留目录：${wt.worktreePath}`],
+          worktrees,
+          summary: `读取暂存变更失败，已停止自动清理并完整保留 ${wt.agentName} 的开发成果。`,
+        };
+      }
       if (diffCached.stdout) {
-        await runGit(wt.worktreePath, [
+        const commitRes = await runGit(wt.worktreePath, [
           '-c', 'user.name=Yijie-TeaParty',
           '-c', 'user.email=yijie@local',
           'commit', '-m', `yijie-parallel(${wt.agentName}): auto-isolated work`,
         ]);
+        if (!commitRes.ok) {
+          return {
+            ok: false,
+            hasConflict: false,
+            preservedWorktrees: true,
+            conflictedFiles: [],
+            modifiedTestFiles: [],
+            details: [
+              `${wt.agentName} 自动提交失败（已保留现场，绝不丢失代码）：${commitRes.stderr || commitRes.stdout}`,
+              `保留目录：${wt.worktreePath}（分支：${wt.branchName}）`,
+            ],
+            worktrees,
+            summary: `${wt.agentName} 的 Git 自动提交失败，已中止合并并完整保留 Worktree 现场供人工处理。`,
+          };
+        }
       }
     }
 
-    // 2. 关键：无论 AI 是否自行 git commit，都通过 baseSha..branchName 统计真实提交与改动文件，绝不漏掉成果！
+    // 2. 无论 AI 是否自行 git commit，统一通过 baseSha..branchName 统计真实提交与改动文件
     const baseRef = wt.baseSha || 'HEAD';
     const countRes = await runGit(repoRoot, ['rev-list', '--count', `${baseRef}..${wt.branchName}`]);
+    if (!countRes.ok) {
+      return {
+        ok: false,
+        hasConflict: false,
+        preservedWorktrees: true,
+        conflictedFiles: [],
+        modifiedTestFiles: [],
+        details: [`统计 ${wt.agentName} 分支提交失败（已保留现场）：${countRes.stderr || countRes.stdout}`],
+        worktrees,
+        summary: `读取 ${wt.agentName} 分支提交记录失败，已中止合并并保留 Worktree 现场。`,
+      };
+    }
     const commitCount = Number(countRes.stdout || '0') || 0;
     if (commitCount <= 0) continue;
 
     const diffNames = await runGit(repoRoot, ['diff', '--name-only', `${baseRef}..${wt.branchName}`]);
+    if (!diffNames.ok) {
+      return {
+        ok: false,
+        hasConflict: false,
+        preservedWorktrees: true,
+        conflictedFiles: [],
+        modifiedTestFiles: [],
+        details: [`统计 ${wt.agentName} 改动文件失败（已保留现场）：${diffNames.stderr || diffNames.stdout}`],
+        worktrees,
+        summary: `读取 ${wt.agentName} 改动文件列表失败，已中止合并并保留 Worktree 现场。`,
+      };
+    }
     const files = diffNames.stdout
       ? diffNames.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)
       : [];
@@ -293,42 +415,49 @@ async function finalizeAndMergeWorktrees(workspace, worktrees) {
 
   if (!changedEntries.length) {
     await cleanupWorktrees(repoRoot, worktrees);
-    return { ok: true, merged: [], conflictedFiles: [], summary: '并行子任务未产生新的代码文件变更' };
+    return { ok: true, merged: [], conflictedFiles: [], modifiedTestFiles: [], summary: '并行子任务未产生新的代码文件变更' };
   }
 
-  // 3. 同文件并发冲突预检
+  // 3. 同文件并发冲突预检 + 测试文件改动审计
   const fileOwners = new Map();
   const conflictedFiles = [];
+  const modifiedTestSet = new Set();
   for (const entry of changedEntries) {
     for (const f of entry.files) {
+      if (isTestFilePath(f)) modifiedTestSet.add(`${f} (${entry.agentName})`);
       const owners = fileOwners.get(f) || [];
       owners.push(entry.agentName);
       fileOwners.set(f, owners);
       if (owners.length === 2) conflictedFiles.push(f);
     }
   }
+  const modifiedTestFiles = Array.from(modifiedTestSet);
 
   if (conflictedFiles.length > 0) {
     return {
       ok: false,
       hasConflict: true,
+      preservedWorktrees: true,
       conflictedFiles,
+      modifiedTestFiles,
       details: conflictedFiles.map((f) => `${f}（${(fileOwners.get(f) || []).join(' vs ')}）`),
       worktrees: changedEntries,
-      summary: `检测到 ${conflictedFiles.length} 个文件被多个 AI 并发修改，已阻止自动覆盖合并！`,
+      summary: `检测到 ${conflictedFiles.length} 个文件被多个 AI 并发修改，已阻止自动覆盖合并并保留各自分支！`,
     };
   }
 
-  // 4. 合并前创建无损持久化回滚快照（包含未跟踪文件）
+  // 4. 合并前创建事务级无损持久化回滚快照
   const snapshot = await createRollbackSnapshot(repoRoot, '并行合并前自动快照');
   if (!snapshot.ok) {
     return {
       ok: false,
       hasConflict: false,
+      preservedWorktrees: true,
       conflictedFiles: [],
+      modifiedTestFiles,
       details: [snapshot.error || '创建回滚快照失败'],
       worktrees: changedEntries,
-      summary: `合并前创建回滚快照失败，已中止合并以保护主工作区：${snapshot.error || ''}`,
+      summary: `合并前创建回滚快照失败，已中止合并并保留 Worktree 现场：${snapshot.error || ''}`,
     };
   }
 
@@ -341,20 +470,29 @@ async function finalizeAndMergeWorktrees(workspace, worktrees) {
     ]);
     if (!mRes.ok) {
       await runGit(repoRoot, ['merge', '--abort']);
-      await rollbackWorkspace(repoRoot, snapshot);
+      const rbRes = await rollbackWorkspace(repoRoot, snapshot);
+      const rbNote = rbRes.ok
+        ? '主工作区已通过事务快照完整回滚保护。'
+        : `⚠️ 自动回滚时遇到异常（${rbRes.error}），请手动检查主工作区！`;
       return {
         ok: false,
         hasConflict: true,
+        preservedWorktrees: true,
+        rollbackOk: rbRes.ok,
         conflictedFiles: entry.files,
-        details: [`合并 ${entry.agentName} 分支 (${entry.branchName}) 时发生 Git 冲突：${mRes.stderr || mRes.stdout}`],
+        modifiedTestFiles,
+        details: [
+          `合并 ${entry.agentName} 分支 (${entry.branchName}) 时发生 Git 冲突：${mRes.stderr || mRes.stdout}`,
+          rbNote,
+        ],
         worktrees: changedEntries,
-        summary: `合并 ${entry.agentName} 的改动时触发冲突，主工作区已完整回滚保护。`,
+        summary: `合并 ${entry.agentName} 的改动时触发冲突。${rbNote}`,
       };
     }
     merged.push({ agentName: entry.agentName, files: entry.files, commitCount: entry.commitCount });
   }
 
-  // 5. 清理临时 Worktree 与临时分支，并把合并摘要写回持久化快照
+  // 5. 全部合并成功后才清理临时 Worktree 与临时分支，并将摘要写回持久化快照
   await cleanupWorktrees(repoRoot, worktrees);
   const totalFiles = merged.reduce((sum, m) => sum + m.files.length, 0);
   const summary = `已无冲突合并 ${merged.length} 位 AI 的并行成果（共 ${totalFiles} 个文件），已生成可跨重启的一键回滚快照。`;
@@ -366,6 +504,7 @@ async function finalizeAndMergeWorktrees(workspace, worktrees) {
     hasConflict: false,
     merged,
     conflictedFiles: [],
+    modifiedTestFiles,
     snapshot,
     summary,
   };
@@ -393,6 +532,10 @@ async function cleanupWorktrees(workspace, worktrees) {
   return { ok: true };
 }
 
+/**
+ * 执行自动构建 / 测试验收命令：
+ * 使用 spawn + 超时主动 taskkill /T /F 杀整棵进程树，避免 Windows 上残留子进程锁文件。
+ */
 function runVerifyCommand(workspace, command, timeoutSec = 180) {
   return new Promise((resolve) => {
     const cmd = String(command || '').trim();
@@ -400,28 +543,59 @@ function runVerifyCommand(workspace, command, timeoutSec = 180) {
     if (!workspace || !fs.existsSync(workspace)) {
       return resolve({ ok: false, exitCode: 1, output: '错误：未绑定有效的工作区目录' });
     }
-    const clampedSec = Math.max(30, Math.min(1800, Number(timeoutSec) || 180));
+    const clampedSec = Math.max(5, Math.min(1800, Number(timeoutSec) || 180));
     const timeoutMs = clampedSec * 1000;
     const startAt = Date.now();
-    execFile(
-      'powershell',
-      ['-NoProfile', '-Command', cmd],
-      { cwd: workspace, timeout: timeoutMs, windowsHide: true, maxBuffer: 6 * 1024 * 1024 },
-      (err, stdout, stderr) => {
-        const durationMs = Date.now() - startAt;
-        const timedOut = Boolean(err && (err.killed || err.signal === 'SIGTERM'));
-        const combined = [String(stdout || '').trim(), String(stderr || '').trim()].filter(Boolean).join('\n');
-        const timeoutNote = timedOut ? `\n[命令执行超过 ${clampedSec} 秒上限已自动中止]` : '';
-        resolve({
-          ok: !err,
-          timedOut,
-          timeoutSec: clampedSec,
-          exitCode: err ? err.code || (timedOut ? 124 : 1) : 0,
-          durationMs,
-          output: ((combined || '(无输出)') + timeoutNote).slice(-6000),
-        });
-      }
-    );
+
+    let settled = false;
+    let timedOut = false;
+    let stdoutBuf = '';
+    let stderrBuf = '';
+
+    const child = spawn('powershell', ['-NoProfile', '-Command', cmd], {
+      cwd: workspace,
+      windowsHide: true,
+      detached: process.platform !== 'win32',
+    });
+
+    const finish = (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      const durationMs = Date.now() - startAt;
+      const combined = [stdoutBuf.trim(), stderrBuf.trim()].filter(Boolean).join('\n');
+      const timeoutNote = timedOut ? `\n[命令执行超过 ${clampedSec} 秒上限，已强制清理整个进程树]` : '';
+      resolve({
+        ok: !timedOut && code === 0,
+        timedOut,
+        timeoutSec: clampedSec,
+        exitCode: timedOut ? 124 : Number(code ?? 1),
+        durationMs,
+        output: ((combined || '(无输出)') + timeoutNote).slice(-6000),
+      });
+    };
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killProcessTree(child.pid);
+      setTimeout(() => finish(124), 400);
+    }, timeoutMs);
+
+    child.stdout.on('data', (chunk) => {
+      stdoutBuf += chunk.toString('utf8');
+      if (stdoutBuf.length > 200000) stdoutBuf = stdoutBuf.slice(-100000);
+    });
+    child.stderr.on('data', (chunk) => {
+      stderrBuf += chunk.toString('utf8');
+      if (stderrBuf.length > 200000) stderrBuf = stderrBuf.slice(-100000);
+    });
+    child.on('error', (err) => {
+      stderrBuf += `\n${err?.message || err}`;
+      finish(1);
+    });
+    child.on('close', (code) => {
+      finish(code);
+    });
   });
 }
 
@@ -435,4 +609,5 @@ module.exports = {
   finalizeAndMergeWorktrees,
   cleanupWorktrees,
   runVerifyCommand,
+  isTestFilePath,
 };

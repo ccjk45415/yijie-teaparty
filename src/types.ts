@@ -1,6 +1,6 @@
 import type { AppLanguage } from './i18n';
 
-export const APP_VERSION = '2.6.0';
+export const APP_VERSION = '2.7.0';
 export const GITHUB_REPO = 'ccjk45415/yijie-teaparty';
 
 export type AgentEngineType = 'antigravity' | 'codex' | 'claudeCode' | 'dshOpenCode' | 'customApi' | 'dshCli';
@@ -231,6 +231,9 @@ export interface ChatMessage {
 
 export interface TaskCardItem {
   id: string;
+  dagId?: string;
+  dependsOn?: string[];
+  wave?: number;
   title: string;
   assigneeAgentId: string;
   assigneeName: string;
@@ -470,7 +473,10 @@ declare global {
       ) => Promise<{
         ok: boolean;
         hasConflict?: boolean;
+        preservedWorktrees?: boolean;
+        rollbackOk?: boolean;
         conflictedFiles?: string[];
+        modifiedTestFiles?: string[];
         details?: string[];
         merged?: { agentName: string; files: string[] }[];
         snapshot?: {

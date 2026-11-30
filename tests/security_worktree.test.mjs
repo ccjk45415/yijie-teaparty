@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { parseTaskDirectives, buildDagWaves } from '../src/utils/taskDag.mjs';
 
 const require = createRequire(import.meta.url);
 const worktreeManager = require('../electron/worktree_manager.cjs');
@@ -201,3 +202,130 @@ test('自动验收命令: 正确识别成功与失败退出码', async () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Worktree: git commit 失败时中止合并并完整保留现场绝不清理成果', async () => {
+  const repo = makeTempGitRepo();
+  try {
+    // 注入一个必败的 pre-commit hook 模拟提交失败
+    const hookPath = path.join(repo, '.git', 'hooks', 'pre-commit');
+    fs.writeFileSync(hookPath, '#!/bin/sh\necho "hook rejected"\nexit 1\n', { mode: 0o755 });
+
+    const wtRes = await worktreeManager.createParallelWorktrees(repo, [
+      { id: 'ag1', name: '成员A' },
+      { id: 'ag2', name: '成员B' },
+    ]);
+    assert.equal(wtRes.ok, true);
+    const [wtA] = wtRes.worktrees;
+    const savedFile = path.join(wtA.worktreePath, 'precious_work.txt');
+    fs.writeFileSync(savedFile, 'do not lose this!', 'utf8');
+
+    const mergeRes = await worktreeManager.finalizeAndMergeWorktrees(repo, wtRes.worktrees);
+    assert.equal(mergeRes.ok, false);
+    assert.equal(mergeRes.preservedWorktrees, true);
+    // 关键验证：临时 Worktree 与里面的代码文件必须完好保留，绝未被删除！
+    assert.equal(fs.existsSync(savedFile), true);
+    assert.equal(fs.readFileSync(savedFile, 'utf8'), 'do not lose this!');
+
+    await worktreeManager.cleanupWorktrees(repo, wtRes.worktrees);
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('事务级回滚: 完整还原 staged / unstaged / untracked 三态', async () => {
+  const repo = makeTempGitRepo();
+  try {
+    fs.writeFileSync(path.join(repo, 'staged.txt'), 'v1', 'utf8');
+    fs.writeFileSync(path.join(repo, 'unstaged.txt'), 'v1', 'utf8');
+    git(repo, ['add', '-A']);
+    git(repo, ['commit', '-m', 'base files']);
+
+    // 制造三态：1) staged 修改  2) unstaged 修改  3) untracked 新文件
+    fs.writeFileSync(path.join(repo, 'staged.txt'), 'v2-staged', 'utf8');
+    git(repo, ['add', 'staged.txt']);
+    fs.writeFileSync(path.join(repo, 'unstaged.txt'), 'v2-unstaged', 'utf8');
+    fs.writeFileSync(path.join(repo, 'brand_new.txt'), 'untracked-data', 'utf8');
+
+    const snap = await worktreeManager.createRollbackSnapshot(repo, '三态快照');
+    assert.equal(snap.ok, true);
+    assert.ok(snap.stagedTreeSha);
+    assert.ok(snap.treeSha);
+
+    // 破坏工作区
+    fs.writeFileSync(path.join(repo, 'extra_ai.txt'), 'temp', 'utf8');
+    fs.writeFileSync(path.join(repo, 'staged.txt'), 'corrupted', 'utf8');
+
+    const rbRes = await worktreeManager.rollbackWorkspace(repo, snap);
+    assert.equal(rbRes.ok, true, rbRes.error);
+
+    const statusLines = git(repo, ['status', '--porcelain', '-uall']).split(/\r?\n/).filter(Boolean);
+    assert.ok(statusLines.some((l) => l.startsWith('M ') && l.endsWith('staged.txt')), `应保留 staged 状态: ${statusLines}`);
+    assert.ok(statusLines.some((l) => l.startsWith(' M') && l.endsWith('unstaged.txt')), `应保留 unstaged 状态: ${statusLines}`);
+    assert.ok(statusLines.some((l) => l.startsWith('??') && l.endsWith('brand_new.txt')), `应保留 untracked 状态: ${statusLines}`);
+    assert.equal(fs.existsSync(path.join(repo, 'extra_ai.txt')), false);
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('安全沙盒: 绑定的 workspace 目录不存在时直接报错，不退回 process.cwd()', () => {
+  const nonExistWs = path.join(os.tmpdir(), `yijie-nonexist-${Date.now()}`);
+  assert.throws(
+    () => securityGuard.resolveWorkspacePath('package.json', nonExistWs),
+    /绑定的工作区目录不存在/
+  );
+});
+
+test('Worktree: 合并时自动审计并报告被修改的测试文件', async () => {
+  const repo = makeTempGitRepo();
+  try {
+    const wtRes = await worktreeManager.createParallelWorktrees(repo, [
+      { id: 'ag1', name: '成员A' },
+      { id: 'ag2', name: '成员B' },
+    ]);
+    assert.equal(wtRes.ok, true);
+    fs.mkdirSync(path.join(wtRes.worktrees[0].worktreePath, 'tests'), { recursive: true });
+    fs.writeFileSync(path.join(wtRes.worktrees[0].worktreePath, 'tests', 'core.test.mjs'), '// edited', 'utf8');
+
+    const mergeRes = await worktreeManager.finalizeAndMergeWorktrees(repo, wtRes.worktrees);
+    assert.equal(mergeRes.ok, true);
+    assert.equal(mergeRes.modifiedTestFiles.length, 1);
+    assert.match(mergeRes.modifiedTestFiles[0], /tests\/core\.test\.mjs/);
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('DAG 调度器: 兼容旧格式、支持多依赖分波次拓扑排序及环检测破环', () => {
+  // 1. 标准 3 波次菱形 DAG：T1 -> (T2, T3 并行) -> T4
+  const reply = [
+    '[TASK:T1 @架构师] 制定接口规范',
+    '[TASK:T2 after:T1 @战斗开发] 开发战斗系统',
+    '[TASK:T3 after:T1 @界面开发] 开发游戏界面',
+    '[TASK:T4 after:T2,T3 @测试] 集成与自动测试',
+  ].join('\n');
+  const parsed = parseTaskDirectives(reply);
+  assert.equal(parsed.length, 4);
+  assert.deepEqual(parsed[3].dependsOn, ['T2', 'T3']);
+
+  const dag = buildDagWaves(parsed);
+  assert.equal(dag.hasDependencies, true);
+  assert.equal(dag.hasCycle, false);
+  assert.equal(dag.waves.length, 3);
+  assert.deepEqual(dag.waves[0].map((x) => x.dagId), ['T1']);
+  assert.deepEqual(dag.waves[1].map((x) => x.dagId), ['T2', 'T3']);
+  assert.deepEqual(dag.waves[2].map((x) => x.dagId), ['T4']);
+
+  // 2. 向后兼容旧格式 [TASK:@队友名]
+  const legacy = parseTaskDirectives('[TASK:@成员A] 写接口\n[TASK:@成员B] 写页面');
+  const legacyDag = buildDagWaves(legacy);
+  assert.equal(legacyDag.waves.length, 1);
+  assert.equal(legacyDag.waves[0].length, 2);
+
+  // 3. 循环依赖安全破环，不死循环
+  const cyclic = parseTaskDirectives('[TASK:T1 after:T2 @A] 任务1\n[TASK:T2 after:T1 @B] 任务2');
+  const cyclicDag = buildDagWaves(cyclic);
+  assert.equal(cyclicDag.hasCycle, true);
+  assert.equal(cyclicDag.waves.length, 2);
+});
+

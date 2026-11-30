@@ -81,10 +81,15 @@ function isSystemSensitivePath(targetPath) {
 
 /**
  * 工作区安全路径解析器（含符号链接 / 目录联接逃逸拦截）。
+ * 若显式传入了非空 workspace 但该目录不存在，直接拦截报错，绝不静默退回 process.cwd()。
  */
 function resolveWorkspacePath(raw, workspace, opts = {}) {
-  const hasWs = Boolean(workspace && fs.existsSync(workspace));
-  const base = hasWs ? path.resolve(workspace) : process.cwd();
+  const wsStr = typeof workspace === 'string' ? workspace.trim() : '';
+  if (wsStr && !fs.existsSync(wsStr)) {
+    throw new Error(`安全沙盒已拦截：绑定的工作区目录不存在 (${wsStr})`);
+  }
+  const hasWs = Boolean(wsStr);
+  const base = hasWs ? path.resolve(wsStr) : process.cwd();
   const target =
     !raw || !String(raw).trim()
       ? base
