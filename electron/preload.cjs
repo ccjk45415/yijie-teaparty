@@ -53,7 +53,10 @@ contextBridge.exposeInMainWorld('teaparty', {
     ipcRenderer.invoke('worktree:finalizeAndMerge', { workspace, worktrees }),
   cleanupWorktrees: (workspace, worktrees) => ipcRenderer.invoke('worktree:cleanup', { workspace, worktrees }),
   rollbackWorkspace: (workspace, snapshot) => ipcRenderer.invoke('worktree:rollback', { workspace, snapshot }),
-  runVerifyCommand: (workspace, command) => ipcRenderer.invoke('workspace:runVerify', { workspace, command }),
+  loadLastRollbackSnapshot: (workspace) => ipcRenderer.invoke('worktree:loadLastSnapshot', workspace),
+  clearLastRollbackSnapshot: (workspace) => ipcRenderer.invoke('worktree:clearLastSnapshot', workspace),
+  runVerifyCommand: (workspace, command, timeoutSec) =>
+    ipcRenderer.invoke('workspace:runVerify', { workspace, command, timeoutSec }),
 
   // 运行单个智能体（流式事件通过 onAgentEvent 推送）
   runAgentTurn: (payload) => ipcRenderer.invoke('agent:runTurn', payload),

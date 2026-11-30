@@ -292,6 +292,33 @@ export default function App() {
     return activeGroup.memberAgentIds.map((id) => agentsMap[id]).filter(Boolean);
   }, [activeGroup, agentsMap]);
 
+  // 切换群聊或重启软件后，自动从工作区 .yijie/last_snapshot.json 恢复可一键回滚的持久化快照
+  useEffect(() => {
+    let alive = true;
+    const gId = activeGroup?.id;
+    const ws = activeGroup?.workspacePath;
+    if (!gId || !ws || !window.teaparty.loadLastRollbackSnapshot) return;
+    window.teaparty
+      .loadLastRollbackSnapshot(ws)
+      .then((snap) => {
+        if (!alive) return;
+        if (snap && snap.headSha) {
+          setLastRollbackSnapshot({
+            groupId: gId,
+            workspacePath: ws,
+            summary: snap.summary || `合并前快照 (${snap.headSha.slice(0, 7)})`,
+            snapshot: snap,
+          });
+        } else {
+          setLastRollbackSnapshot((prev) => (prev && prev.groupId === gId ? null : prev));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [activeGroup?.id, activeGroup?.workspacePath]);
+
   if (!data || !activeGroup) {
     return (
       <div className="w-full h-full aurora-bg flex items-center justify-center text-cyan-300 text-sm">
@@ -722,9 +749,11 @@ export default function App() {
             byAgent.get(item.ag.id)!.push(item);
           }
 
-          // Git Worktree 并发隔离：≥2 位队友并行且绑定 Git 工作区时自动分配独立目录，彻底防同文件覆写
+          // Git Worktree 并发隔离：≥2 位队友并行且绑定 Git 工作区时自动分配独立目录；
+          // 若 Worktree 隔离创建失败（如非 Git 仓库或无初始提交），强制自动降级为安全串行执行，严禁多 AI 并发覆写同一工作区！
           let activeWorktrees: any[] = [];
           const wtByAgent = new Map<string, any>();
+          let fallbackSerial = false;
           const wantWorktree =
             byAgent.size >= 2 &&
             Boolean(group.workspacePath) &&
@@ -748,44 +777,75 @@ export default function App() {
                   content: `🌿 已为 ${wtRes.worktrees.length} 位并行成员分配独立 Git Worktree 隔离分支，各自独立开发互不覆写。`,
                   timestamp: new Date().toISOString(),
                 });
+              } else {
+                fallbackSerial = true;
+                appendMessage(group.id, {
+                  id: crypto.randomUUID(),
+                  groupId: group.id,
+                  senderType: 'system',
+                  senderId: 'system',
+                  senderName: '茶话会中枢',
+                  content: `⚠️ Git Worktree 隔离未就绪（${wtRes?.reason || '创建隔离分支失败'}），已自动切换为安全串行执行，防止多 AI 同时修改同一目录造成文件覆盖。`,
+                  timestamp: new Date().toISOString(),
+                });
               }
-            } catch {}
+            } catch (e: any) {
+              fallbackSerial = true;
+              appendMessage(group.id, {
+                id: crypto.randomUUID(),
+                groupId: group.id,
+                senderType: 'system',
+                senderId: 'system',
+                senderName: '茶话会中枢',
+                content: `⚠️ Git Worktree 隔离异常（${e?.message || '未知错误'}），已自动切换为安全串行执行以保护工作区。`,
+                timestamp: new Date().toISOString(),
+              });
+            }
           }
 
-          await Promise.all(
-            Array.from(byAgent.values()).map(async (items) => {
-              const wt = wtByAgent.get(items[0].ag.id);
-              const targetGroup = wt ? { ...group, workspacePath: wt.worktreePath } : group;
-              for (const item of items) {
-                if (cancelledRef.current) break;
-                upsertTask(group.id, {
-                  id: item.taskId,
-                  title: item.title,
-                  assigneeAgentId: item.ag.id,
-                  assigneeName: item.ag.name,
-                  status: 'inProgress',
-                });
-                await invokeSingleAgent(
-                  item.ag,
-                  targetGroup,
-                  `队长 ${leader.name} 分配给你子任务：【${item.title}】。${
-                    wt
-                      ? `（已为你分配专属 Git Worktree 隔离目录：${wt.worktreePath}，请直接在此目录内完成改动，完工后系统会自动检测冲突并合并回主分支。）`
+          const runAgentItems = async (items: typeof assigned) => {
+            const wt = wtByAgent.get(items[0].ag.id);
+            const targetGroup = wt ? { ...group, workspacePath: wt.worktreePath } : group;
+            for (const item of items) {
+              if (cancelledRef.current) break;
+              upsertTask(group.id, {
+                id: item.taskId,
+                title: item.title,
+                assigneeAgentId: item.ag.id,
+                assigneeName: item.ag.name,
+                status: 'inProgress',
+              });
+              await invokeSingleAgent(
+                item.ag,
+                targetGroup,
+                `队长 ${leader.name} 分配给你子任务：【${item.title}】。${
+                  wt
+                    ? `（已为你分配专属 Git Worktree 隔离目录：${wt.worktreePath}，请直接在此目录内完成改动，完工后系统会自动检测冲突并合并回主分支。）`
+                    : fallbackSerial
+                      ? '（当前因未启用 Git Worktree 隔离已自动切换为安全串行模式，请专注完成你的子任务并汇报结果。）'
                       : byAgent.size > 1
                         ? '（当前为多成员并行协作，请专注负责你自己的子任务，避免修改其他队友负责的无关文件。）'
                         : ''
-                  }请充分使用技能完成并在群里汇报成果和文件路径。`
-                );
-                upsertTask(group.id, {
-                  id: item.taskId,
-                  title: item.title,
-                  assigneeAgentId: item.ag.id,
-                  assigneeName: item.ag.name,
-                  status: cancelledRef.current ? 'blocked' : 'done',
-                });
-              }
-            })
-          );
+                }请充分使用技能完成并在群里汇报成果和文件路径。`
+              );
+              upsertTask(group.id, {
+                id: item.taskId,
+                title: item.title,
+                assigneeAgentId: item.ag.id,
+                assigneeName: item.ag.name,
+                status: cancelledRef.current ? 'blocked' : 'done',
+              });
+            }
+          };
+
+          if (fallbackSerial) {
+            for (const items of byAgent.values()) {
+              if (cancelledRef.current) break;
+              await runAgentItems(items);
+            }
+          } else {
+            await Promise.all(Array.from(byAgent.values()).map((items) => runAgentItems(items)));
+          }
 
           if (cancelledRef.current) {
             if (activeWorktrees.length && group.workspacePath) {
@@ -834,12 +894,16 @@ export default function App() {
             } catch {}
           }
 
-          // 自动构建 / 测试验收命令闭环
+          // 自动构建 / 测试验收命令闭环（支持自定义超时与程序级硬门禁）
           let verifyReportPrompt = '';
+          let verifyFailed = false;
+          let verifyErrTail = '';
           const verifyCmd = String(data.settings.autoVerifyCommand || '').trim();
+          const verifyTimeoutSec = data.settings.autoVerifyTimeoutSec ?? 180;
+          const strictVerifyGate = data.settings.strictVerifyGate ?? true;
           if (verifyCmd && group.workspacePath && !cancelledRef.current) {
             try {
-              const vRes = await window.teaparty.runVerifyCommand(group.workspacePath, verifyCmd);
+              const vRes = await window.teaparty.runVerifyCommand(group.workspacePath, verifyCmd, verifyTimeoutSec);
               if (!vRes?.skipped) {
                 const sec = vRes.durationMs ? `${(vRes.durationMs / 1000).toFixed(1)}s` : '';
                 if (vRes.ok) {
@@ -854,15 +918,20 @@ export default function App() {
                     timestamp: new Date().toISOString(),
                   });
                 } else {
-                  const errTail = String(vRes.output || '').slice(-1500);
-                  verifyReportPrompt = `\n【❌ 自动验收命令失败】\`${verifyCmd}\` (退出码 ${vRes.exitCode})\n报错输出：\n\`\`\`\n${errTail}\n\`\`\`\n请务必根据上述真实报错决定是否打回返工修复！`;
+                  verifyFailed = true;
+                  verifyErrTail = String(vRes.output || '').slice(-1500);
+                  verifyReportPrompt = `\n【❌ 自动验收命令失败】\`${verifyCmd}\` (退出码 ${vRes.exitCode}${vRes.timedOut ? '，执行超时' : ''})\n报错输出：\n\`\`\`\n${verifyErrTail}\n\`\`\`\n${
+                    strictVerifyGate
+                      ? '【程序级严格门禁已开启】自动验收未通过前禁止交付！请务必排查报错并输出修复任务（[TASK:@队友名] ...）。'
+                      : '请务必根据上述真实报错决定是否打回返工修复！'
+                  }`;
                   appendMessage(group.id, {
                     id: crypto.randomUUID(),
                     groupId: group.id,
                     senderType: 'system',
                     senderId: 'system',
                     senderName: '茶话会中枢',
-                    content: `❌ 自动验收失败：\`${verifyCmd}\`（退出码 ${vRes.exitCode}，耗时 ${sec}）`,
+                    content: `❌ 自动验收失败：\`${verifyCmd}\`（退出码 ${vRes.exitCode}${vRes.timedOut ? '，已超时' : ''}，耗时 ${sec}）`,
                     timestamp: new Date().toISOString(),
                   });
                 }
@@ -881,10 +950,28 @@ export default function App() {
             Boolean(group.goldfishReview)
           );
 
-          if (!autoRework || cancelledRef.current) break;
+          if (cancelledRef.current) break;
+
           const hasExplicitTasks = /\[TASK:@[^\]]+\]/.test(reviewReply);
           const saysRework = /需返工|打回|暂不交付|未通过/.test(reviewReply) && !/验收通过|已通过验收/.test(reviewReply);
-          if (!hasExplicitTasks && !saysRework) break;
+          const hardBlockedByVerify = verifyFailed && strictVerifyGate;
+
+          if (!autoRework) {
+            if (hardBlockedByVerify) {
+              appendMessage(group.id, {
+                id: crypto.randomUUID(),
+                groupId: group.id,
+                senderType: 'system',
+                senderId: 'system',
+                senderName: '茶话会中枢',
+                content: `🚫 严格验收门禁已拦截交付：命令 \`${verifyCmd}\` 未通过。请修复报错、开启自动返工，或点击顶部「一键回滚」撤销合并。`,
+                timestamp: new Date().toISOString(),
+              });
+            }
+            break;
+          }
+
+          if (!hasExplicitTasks && !saysRework && !hardBlockedByVerify) break;
 
           reworkRound++;
           if (!unlimitedRework && reworkRound > maxRework) {
@@ -894,7 +981,9 @@ export default function App() {
               senderType: 'system',
               senderId: 'system',
               senderName: '茶话会中枢',
-              content: `⏹️ 已达到自动返工防循环上限（${maxRework} 轮），流程已暂停等待${userName}指示。`,
+              content: hardBlockedByVerify
+                ? `🚫 已达到自动返工上限（${maxRework} 轮），但自动验收命令 \`${verifyCmd}\` 仍未通过，程序已强制阻止交付！请人工排查或点击「一键回滚」。`
+                : `⏹️ 已达到自动返工防循环上限（${maxRework} 轮），流程已暂停等待${userName}指示。`,
               timestamp: new Date().toISOString(),
             });
             break;
@@ -906,18 +995,24 @@ export default function App() {
             senderType: 'system',
             senderId: 'system',
             senderName: '茶话会中枢',
-            content: `🔄 队长验收判定需返工，自动进入第 ${reworkRound}${unlimitedRework ? '' : `/${maxRework}`} 轮修复与复测闭环…`,
+            content: hardBlockedByVerify && !hasExplicitTasks && !saysRework
+              ? `🚫 严格门禁拦截：自动验收命令未通过，程序已拒绝放行并强制进入第 ${reworkRound}${unlimitedRework ? '' : `/${maxRework}`} 轮修复闭环…`
+              : `🔄 队长验收判定需返工，自动进入第 ${reworkRound}${unlimitedRework ? '' : `/${maxRework}`} 轮修复与复测闭环…`,
             timestamp: new Date().toISOString(),
           });
 
           if (hasExplicitTasks) {
             leaderReply = reviewReply;
           } else {
-            // 队长只说了需返工但没直接分派 [TASK]，让队长立即动手修复并指派队友复测
+            // 队长只说了需返工（或被严格门禁强制打回）但没直接分派 [TASK]，让队长立即动手修复并指派队友复测
             leaderReply = await invokeSingleAgent(
               leader,
               group,
-              `【全自动返工第 ${reworkRound} 轮】请立即动手落实你刚才列出的修复项，改完后务必用 [TASK:@队友名] 派发复测任务给：\n${roster}`
+              `【全自动返工第 ${reworkRound} 轮】${
+                hardBlockedByVerify
+                  ? `自动验收命令 \`${verifyCmd}\` 执行失败，程序已强制阻止交付。\n报错片段：\n\`\`\`\n${verifyErrTail}\n\`\`\`\n`
+                  : ''
+              }请立即动手修复上述问题，改完后务必用 [TASK:@队友名] 派发复测任务给：\n${roster}`
             );
           }
         }

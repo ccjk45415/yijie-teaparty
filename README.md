@@ -2,7 +2,7 @@
 
 > 液态玻璃 × 赛博科技感的多智能体桌面协作客户端（Electron + React + TypeScript + Tailwind CSS）
 
-[![Version](https://img.shields.io/badge/version-v2.5.0-00f0ff?style=flat-square)](https://github.com/ccjk45415/yijie-teaparty/releases/latest)
+[![Version](https://img.shields.io/badge/version-v2.6.0-00f0ff?style=flat-square)](https://github.com/ccjk45415/yijie-teaparty/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-a855f7?style=flat-square)](https://github.com/ccjk45415/yijie-teaparty/releases/latest)
 [![License](https://img.shields.io/badge/license-MIT-10f5a0?style=flat-square)](./LICENSE)
 
@@ -26,13 +26,13 @@
 - **AI 个人资料卡 & 官方实时订阅额度监控（v2.4.0）**：
   - 右键顶部 AI 胶囊或点击聊天区 AI 头像，随时查看个人资料、快捷 `@提及`、编辑档案或设为队长；
   - 直连官方实时额度通道，精准显示 **Antigravity**（5 小时 / 每周）、**Codex**（5 小时 / 每周）、**OpenCode GO**（5 小时 / 每周 / 每月）的真实剩余百分比与刷新倒计时，以及 **Claude Code** 用量入口。
-- **生产级安全基线 & 加密保护（v2.5.0）**：
-  - **API Key 本地 DPAPI 加密存储**：使用 Electron 原生 `safeStorage` 绑定当前 Windows 用户自动加密落盘，老存档首次启动透明迁移，磁盘不再留存明文密钥；
-  - **严格 Electron 沙盒 & 工作区边界校验**：全面开启 `webSecurity: true`、`sandbox: true`、`contextIsolation: true` 与安全自定义协议 `teaparty-local://`，内置本地读写工具默认禁止路径穿越越权访问工作区外目录与系统敏感路径。
-- **真·智能并行小队、Git Worktree 并发隔离与一键回滚（v2.5.0）**：
+- **生产级安全基线 & 加密保护（v2.6.0 加固）**：
+  - **API Key 本地 DPAPI 加密存储**：使用 Electron 原生 `safeStorage` 绑定当前 Windows 用户自动加密落盘，老存档首次启动透明迁移，磁盘不再留存明文密钥；加密不可用时显式告警；
+  - **严格 Electron 沙盒、符号链接防逃逸 & 协议白名单**：全面开启 `webSecurity: true`、`sandbox: true`、`contextIsolation: true`；`teaparty-local://` 预览协议严格校验已授权工作区白名单（越权返回 `403`）；路径沙盒全面引入 `realpathSync` 封堵符号链接/目录联接逃逸。
+- **真·智能并行小队、Git Worktree 并发隔离与跨重启无损回滚（v2.6.0 加固）**：
   - **官方剩余额度感知智能派活**：主控队长派活前自动并发拉取全员实时官方剩余额度，结合「模型强弱 + 思考强度 + 剩余额度」动态分工——低额度（≤15%）高阶模型优先保留给疑难核心任务，常规任务优先派给额度充裕的队友；
-  - **独立 Git Worktree 并发隔离 & 冲突预检**：并行派出 ≥2 位 AI 改代码时，自动分配独立 `.yijie/worktrees/` 分支目录物理隔离防覆写；完工后自动检测同文件冲突，无冲突时生成匿名 Stash 无损快照安全合并，顶部栏一键 **「↩️ 一键回滚」**；
-  - **自动构建 / 测试验收闭环 & 持久化项目记忆**：可配置工作区验收命令（如 `npm run build` / `npx tsc --noEmit` / `pytest`）在交付前自动跑通验证；顶部栏 **「🧠 项目记忆」** 支持编辑持久化 `.yijie/MEMORY.md`，跨群或清空聊天也不忘项目约定；普通聊天默认关闭 AI 顺口 `@队友` 误触发。
+  - **独立 Git Worktree 并发隔离、隔离失败自动串行 & 跨重启无损回滚**：并行派出 ≥2 位 AI 改代码时自动分配独立 `.yijie/worktrees/` 分支隔离；若工作区非 Git 或创建隔离失败，**自动降级为安全串行执行**防互踩；完整识别 AI 自行 `git commit` 的成果不丢失；通过独立临时索引捕获包含**未跟踪文件**的无损快照并持久化至 `.yijie/last_snapshot.json`，**重启软件后仍可「↩️ 一键回滚」**；
+  - **程序级自动验收硬门禁 & 持久化项目记忆**：可配置工作区验收命令及超时上限（30~1800 秒），开启**严格门禁**后命令失败将由程序强制阻止交付（不依赖队长口头判断）；顶部栏 **「🧠 项目记忆」** 支持编辑持久化 `.yijie/MEMORY.md`；配套核心安全与 Worktree 自动化单元测试（`npm test`）。
 - **万能客户端内置文件预览舱 & 智能右键（v2.4.0）**：
   - 支持在右侧分屏直接 **实时运行 HTML 网页/小游戏**、**高清查看图片**、**语法高亮预览代码 / 日志 / 脚本 / 文本** 并一键复制；
   - 针对网页、图片、代码、脚本、文件夹等不同文件类型自动提供差异化右键菜单与最佳打开方式。

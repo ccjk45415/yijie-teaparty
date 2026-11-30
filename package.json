@@ -1,12 +1,13 @@
 {
   "name": "yijie-teaparty",
   "productName": "异界茶话会",
-  "version": "2.5.0",
+  "version": "2.6.0",
   "description": "异界茶话会 · 液态玻璃多智能体协作桌面客户端 (Electron + React + TypeScript)",
   "license": "MIT",
   "main": "electron/main.cjs",
   "scripts": {
     "dev": "vite",
+    "test": "node --test tests/*.test.mjs",
     "build:web": "vite build",
     "build:win": "vite build && electron-builder --win nsis dir",
     "start": "electron ."

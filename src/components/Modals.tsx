@@ -1285,6 +1285,35 @@ export function SettingsModal({
                       placeholder="例如：npm run build 或 npx tsc --noEmit（留空不启用）"
                       className="w-full px-3 py-2 rounded-xl bg-black/35 border border-white/15 focus:border-emerald-400 outline-none text-xs font-mono"
                     />
+                    <div className="flex flex-wrap items-center justify-between gap-3 mt-2.5">
+                      <label className="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={form.strictVerifyGate ?? true}
+                          onChange={(e) => setForm({ ...form, strictVerifyGate: e.target.checked })}
+                          className="w-3.5 h-3.5 accent-emerald-400"
+                        />
+                        <span>🚫 严格门禁：验收命令失败时强制阻止交付（不依赖队长口头判断）</span>
+                      </label>
+                      <div className="flex items-center gap-1.5 text-[11px] text-slate-300">
+                        <span>超时上限</span>
+                        <input
+                          type="number"
+                          min={30}
+                          max={1800}
+                          step={30}
+                          value={form.autoVerifyTimeoutSec ?? 180}
+                          onChange={(e) =>
+                            setForm({
+                              ...form,
+                              autoVerifyTimeoutSec: Math.max(30, Math.min(1800, Number(e.target.value) || 180)),
+                            })
+                          }
+                          className="w-18 px-2 py-1 rounded-lg bg-black/40 border border-white/15 text-xs text-center font-mono outline-none focus:border-emerald-400"
+                        />
+                        <span className="text-slate-400">秒</span>
+                      </div>
+                    </div>
                   </div>
                 </div>
               </>

@@ -1,6 +1,6 @@
 import type { AppLanguage } from './i18n';
 
-export const APP_VERSION = '2.5.0';
+export const APP_VERSION = '2.6.0';
 export const GITHUB_REPO = 'ccjk45415/yijie-teaparty';
 
 export type AgentEngineType = 'antigravity' | 'codex' | 'claudeCode' | 'dshOpenCode' | 'customApi' | 'dshCli';
@@ -280,6 +280,8 @@ export interface AppSettings {
   allowNormalChatAutoMention?: boolean;
   enableGitWorktreeIsolation?: boolean;
   autoVerifyCommand?: string;
+  autoVerifyTimeoutSec?: number;
+  strictVerifyGate?: boolean;
   githubRepo?: string;
   lastUpdateCheckAt?: number;
   mcpServers?: McpServerConfig[];
@@ -471,15 +473,36 @@ declare global {
         conflictedFiles?: string[];
         details?: string[];
         merged?: { agentName: string; files: string[] }[];
-        snapshot?: { id: string; repoRoot: string; headSha: string; branch: string; stashSha?: string; createdAt: string } | null;
+        snapshot?: {
+          id: string;
+          repoRoot: string;
+          headSha: string;
+          branch: string;
+          treeSha?: string;
+          stashSha?: string;
+          summary?: string;
+          createdAt: string;
+        } | null;
         summary?: string;
       }>;
       cleanupWorktrees: (workspace: string, worktrees: any[]) => Promise<{ ok: boolean }>;
       rollbackWorkspace: (workspace: string, snapshot: any) => Promise<{ ok: boolean; message?: string; error?: string }>;
+      loadLastRollbackSnapshot: (workspace: string) => Promise<{
+        id: string;
+        repoRoot: string;
+        headSha: string;
+        branch: string;
+        treeSha?: string;
+        stashSha?: string;
+        summary?: string;
+        createdAt: string;
+      } | null>;
+      clearLastRollbackSnapshot: (workspace: string) => Promise<{ ok: boolean; error?: string }>;
       runVerifyCommand: (
         workspace: string,
-        command: string
-      ) => Promise<{ ok: boolean; skipped?: boolean; exitCode?: number; durationMs?: number; output: string }>;
+        command: string,
+        timeoutSec?: number
+      ) => Promise<{ ok: boolean; skipped?: boolean; timedOut?: boolean; timeoutSec?: number; exitCode?: number; durationMs?: number; output: string }>;
       runAgentTurn: (payload: any) => Promise<string>;
       cancelAllAgents: () => Promise<boolean>;
       resolveToolApproval: (id: string, approved: boolean) => Promise<boolean>;

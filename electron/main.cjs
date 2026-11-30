@@ -8,11 +8,43 @@ const crypto = require('crypto');
 const { DEFAULT_SKILL_DIRS, expandHome, scanLocalSkills, listDshProfiles, mcpManager } = require('./mcp_skills.cjs');
 const { AcpSessionManager } = require('./acp_manager.cjs');
 const worktreeManager = require('./worktree_manager.cjs');
+const securityGuard = require('./security_guard.cjs');
+
+const authorizedPreviewRoots = new Set();
+const authorizedPreviewFiles = new Set();
+
+function registerAuthorizedRoot(dirPath) {
+  try {
+    if (dirPath && typeof dirPath === 'string' && fs.existsSync(dirPath)) {
+      authorizedPreviewRoots.add(securityGuard.resolveRealPathSafe(dirPath));
+    }
+  } catch (_) {}
+}
+
+function registerAuthorizedFile(filePath) {
+  try {
+    if (filePath && typeof filePath === 'string' && fs.existsSync(filePath)) {
+      authorizedPreviewFiles.add(securityGuard.resolveRealPathSafe(filePath));
+    }
+  } catch (_) {}
+}
+
+function syncAuthorizedRootsFromState(state) {
+  if (!state || typeof state !== 'object') return;
+  authorizedPreviewRoots.clear();
+  if (Array.isArray(state.groups)) {
+    for (const g of state.groups) {
+      if (g && typeof g.workspacePath === 'string' && g.workspacePath.trim()) {
+        registerAuthorizedRoot(g.workspacePath.trim());
+      }
+    }
+  }
+}
 
 protocol.registerSchemesAsPrivileged([
   {
     scheme: 'teaparty-local',
-    privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true },
+    privileges: { standard: true, secure: true, supportFetchAPI: false, corsEnabled: false, stream: true },
   },
 ]);
 
@@ -25,7 +57,10 @@ function encryptSecret(plain) {
     if (safeStorage && safeStorage.isEncryptionAvailable()) {
       return SECRET_PREFIX + safeStorage.encryptString(s).toString('base64');
     }
-  } catch (_) {}
+    console.warn('[security] safeStorage 加密不可用，API Key 未能以系统 DPAPI 密文落盘');
+  } catch (e) {
+    console.warn('[security] safeStorage 加密异常：', e?.message || e);
+  }
   return s;
 }
 
@@ -459,7 +494,15 @@ app.whenReady().then(() => {
       if (!filePath || !fs.existsSync(filePath)) {
         return new Response('File Not Found', { status: 404 });
       }
-      return net.fetch(pathToFileURL(filePath).toString());
+      const allowed = securityGuard.isAuthorizedPreviewFile(
+        filePath,
+        Array.from(authorizedPreviewRoots),
+        Array.from(authorizedPreviewFiles)
+      );
+      if (!allowed) {
+        return new Response('Forbidden: 仅允许预览已授权工作区内的文件', { status: 403 });
+      }
+      return net.fetch(pathToFileURL(securityGuard.resolveRealPathSafe(filePath)).toString());
     } catch (e) {
       return new Response(String(e?.message || 'Bad Request'), { status: 400 });
     }
@@ -533,6 +576,7 @@ ipcMain.handle('state:load', async () => {
     if (fs.existsSync(v2)) {
       const raw = JSON.parse(fs.readFileSync(v2, 'utf8'));
       const { data, migratedPlain } = decryptStateFromDisk(raw);
+      syncAuthorizedRootsFromState(data);
       if (migratedPlain) {
         try {
           const tmp = v2 + '.tmp';
@@ -546,6 +590,7 @@ ipcMain.handle('state:load', async () => {
     if (fs.existsSync(legacy)) {
       const migrated = JSON.parse(fs.readFileSync(legacy, 'utf8'));
       const { data } = decryptStateFromDisk(migrated);
+      syncAuthorizedRootsFromState(data);
       fs.writeFileSync(v2, JSON.stringify(encryptStateForDisk(data), null, 2), 'utf8');
       return data;
     }
@@ -557,6 +602,7 @@ ipcMain.handle('state:load', async () => {
 
 ipcMain.handle('state:save', async (_ev, data) => {
   try {
+    syncAuthorizedRootsFromState(data);
     const v2 = getDataFile();
     const tmp = v2 + '.tmp';
     const secured = encryptStateForDisk(data);
@@ -573,7 +619,11 @@ ipcMain.handle('dialog:pickDirectory', async () => {
   const res = await dialog.showOpenDialog(mainWindow, {
     properties: ['openDirectory'],
   });
-  return res.canceled ? null : res.filePaths[0] || null;
+  if (!res.canceled && res.filePaths[0]) {
+    registerAuthorizedRoot(res.filePaths[0]);
+    return res.filePaths[0];
+  }
+  return null;
 });
 
 ipcMain.handle('dialog:pickImages', async () => {
@@ -581,7 +631,11 @@ ipcMain.handle('dialog:pickImages', async () => {
     properties: ['openFile', 'multiSelections'],
     filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'] }],
   });
-  return res.canceled ? [] : res.filePaths;
+  if (!res.canceled) {
+    for (const p of res.filePaths) registerAuthorizedFile(p);
+    return res.filePaths;
+  }
+  return [];
 });
 
 ipcMain.handle('dialog:pickFiles', async () => {
@@ -1046,8 +1100,16 @@ ipcMain.handle('worktree:rollback', async (_ev, { workspace, snapshot }) => {
   return await worktreeManager.rollbackWorkspace(workspace, snapshot);
 });
 
-ipcMain.handle('workspace:runVerify', async (_ev, { workspace, command }) => {
-  return await worktreeManager.runVerifyCommand(workspace, command);
+ipcMain.handle('worktree:loadLastSnapshot', async (_ev, workspace) => {
+  return await worktreeManager.loadLastRollbackSnapshot(workspace);
+});
+
+ipcMain.handle('worktree:clearLastSnapshot', async (_ev, workspace) => {
+  return worktreeManager.clearLastRollbackSnapshot(workspace);
+});
+
+ipcMain.handle('workspace:runVerify', async (_ev, { workspace, command, timeoutSec }) => {
+  return await worktreeManager.runVerifyCommand(workspace, command, timeoutSec);
 });
 
 // ==================== 官方账号一键检测 / 安装 / 登录 IPC ====================
@@ -1378,33 +1440,11 @@ function buildOpenAiTools(skills = {}) {
 }
 
 function isSystemSensitivePath(targetPath) {
-  const norm = path.resolve(String(targetPath || '')).toLowerCase();
-  if (process.platform === 'win32') {
-    return (
-      norm.startsWith('c:\\windows') ||
-      norm.startsWith('c:\\program files') ||
-      norm.startsWith('c:\\programdata') ||
-      norm === 'c:\\'
-    );
-  }
-  return norm.startsWith('/etc') || norm.startsWith('/usr') || norm.startsWith('/bin') || norm.startsWith('/sbin') || norm.startsWith('/system');
+  return securityGuard.isSystemSensitivePath(targetPath);
 }
 
 function resolveWorkspacePath(raw, workspace, opts = {}) {
-  const hasWs = Boolean(workspace && fs.existsSync(workspace));
-  const base = hasWs ? path.resolve(workspace) : process.cwd();
-  const target = !raw || !String(raw).trim() ? base : path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(base, raw);
-  if (opts.forWrite && isSystemSensitivePath(target)) {
-    throw new Error(`安全沙盒已拦截：禁止向系统敏感目录写入 (${target})`);
-  }
-  if (hasWs && !opts.allowCrossWorkspace) {
-    const rel = path.relative(base, target);
-    const outside = rel.startsWith('..') || path.isAbsolute(rel);
-    if (outside) {
-      throw new Error(`安全沙盒已拦截：禁止越权访问工作区之外的路径 (${target})`);
-    }
-  }
-  return target;
+  return securityGuard.resolveWorkspacePath(raw, workspace, opts);
 }
 
 function getWorkspaceMemoryPath(workspace) {
