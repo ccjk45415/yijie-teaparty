@@ -49,9 +49,15 @@ contextBridge.exposeInMainWorld('teaparty', {
   saveWorkspaceMemory: (workspace, content) => ipcRenderer.invoke('workspace:saveMemory', { workspace, content }),
   inspectGitWorkspace: (workspace) => ipcRenderer.invoke('worktree:inspect', workspace),
   createParallelWorktrees: (workspace, agents) => ipcRenderer.invoke('worktree:createParallel', { workspace, agents }),
-  finalizeAndMergeWorktrees: (workspace, worktrees) =>
-    ipcRenderer.invoke('worktree:finalizeAndMerge', { workspace, worktrees }),
+  finalizeAndMergeWorktrees: (workspace, worktrees, opts) =>
+    ipcRenderer.invoke('worktree:finalizeAndMerge', { workspace, worktrees, opts }),
   cleanupWorktrees: (workspace, worktrees) => ipcRenderer.invoke('worktree:cleanup', { workspace, worktrees }),
+  preserveOrCleanupWorktrees: (workspace, worktrees) =>
+    ipcRenderer.invoke('worktree:preserveOrCleanup', { workspace, worktrees }),
+  checkpointWorkspaceWave: (workspace, label) => ipcRenderer.invoke('worktree:checkpointWave', { workspace, label }),
+  createRollbackSnapshot: (workspace, summary) =>
+    ipcRenderer.invoke('worktree:createSnapshot', { workspace, summary }),
+  listRollbackSnapshots: (workspace) => ipcRenderer.invoke('worktree:listSnapshots', workspace),
   rollbackWorkspace: (workspace, snapshot) => ipcRenderer.invoke('worktree:rollback', { workspace, snapshot }),
   loadLastRollbackSnapshot: (workspace) => ipcRenderer.invoke('worktree:loadLastSnapshot', workspace),
   clearLastRollbackSnapshot: (workspace) => ipcRenderer.invoke('worktree:clearLastSnapshot', workspace),

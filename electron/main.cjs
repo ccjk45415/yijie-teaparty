@@ -1088,12 +1088,28 @@ ipcMain.handle('worktree:createParallel', async (_ev, { workspace, agents }) => 
   return await worktreeManager.createParallelWorktrees(workspace, agents || []);
 });
 
-ipcMain.handle('worktree:finalizeAndMerge', async (_ev, { workspace, worktrees }) => {
-  return await worktreeManager.finalizeAndMergeWorktrees(workspace, worktrees || []);
+ipcMain.handle('worktree:finalizeAndMerge', async (_ev, { workspace, worktrees, opts }) => {
+  return await worktreeManager.finalizeAndMergeWorktrees(workspace, worktrees || [], opts || {});
 });
 
 ipcMain.handle('worktree:cleanup', async (_ev, { workspace, worktrees }) => {
   return await worktreeManager.cleanupWorktrees(workspace, worktrees || []);
+});
+
+ipcMain.handle('worktree:preserveOrCleanup', async (_ev, { workspace, worktrees }) => {
+  return await worktreeManager.preserveOrCleanupWorktrees(workspace, worktrees || []);
+});
+
+ipcMain.handle('worktree:checkpointWave', async (_ev, { workspace, label }) => {
+  return await worktreeManager.checkpointWorkspaceWave(workspace, label);
+});
+
+ipcMain.handle('worktree:createSnapshot', async (_ev, { workspace, summary }) => {
+  return await worktreeManager.createRollbackSnapshot(workspace, summary || '');
+});
+
+ipcMain.handle('worktree:listSnapshots', async (_ev, workspace) => {
+  return await worktreeManager.listRollbackSnapshots(workspace);
 });
 
 ipcMain.handle('worktree:rollback', async (_ev, { workspace, snapshot }) => {

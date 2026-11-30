@@ -2,7 +2,7 @@
 
 > 液态玻璃 × 赛博科技感的多智能体桌面协作客户端（Electron + React + TypeScript + Tailwind CSS）
 
-[![Version](https://img.shields.io/badge/version-v2.7.0-00f0ff?style=flat-square)](https://github.com/ccjk45415/yijie-teaparty/releases/latest)
+[![Version](https://img.shields.io/badge/version-v2.8.0-00f0ff?style=flat-square)](https://github.com/ccjk45415/yijie-teaparty/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-a855f7?style=flat-square)](https://github.com/ccjk45415/yijie-teaparty/releases/latest)
 [![License](https://img.shields.io/badge/license-MIT-10f5a0?style=flat-square)](./LICENSE)
 
@@ -29,11 +29,11 @@
 - **生产级安全基线 & 加密保护（v2.6.0 加固）**：
   - **API Key 本地 DPAPI 加密存储**：使用 Electron 原生 `safeStorage` 绑定当前 Windows 用户自动加密落盘，老存档首次启动透明迁移，磁盘不再留存明文密钥；加密不可用时显式告警；
   - **严格 Electron 沙盒、符号链接防逃逸 & 协议白名单**：全面开启 `webSecurity: true`、`sandbox: true`、`contextIsolation: true`；`teaparty-local://` 预览协议严格校验已授权工作区白名单（越权返回 `403`）；路径沙盒全面引入 `realpathSync` 封堵符号链接/目录联接逃逸。
-- **真·智能并行小队、DAG 任务依赖调度与事务级回滚（v2.7.0 升级）**：
-  - **DAG 拓扑分波次依赖调度**：主控分工原生支持 `[TASK:T1 @架构师]` → `[TASK:T2 after:T1 @队友A]` + `[TASK:T3 after:T1 @队友B]` → `[TASK:T4 after:T2,T3 @测试]` 多波次依赖调度（自动环检测破环、向下全兼容）；前一波完工立即合并回主分支，下一波基于最新主干并行开发，任务看板实时展示任务编号、波次与依赖关系；
+- **真·智能并行小队、DAG 全链路依赖调度与多版本防 GC 检查点（v2.8.0 升级）**：
+  - **DAG 拓扑分波次全链路闭环**：主控分工原生支持 `[TASK:T1 @架构师]` → `[TASK:T2 after:T1 @队友A]` + `[TASK:T3 after:T1 @队友B]` → `[TASK:T4 after:T2,T3 @测试]` 多波次依赖调度；显式检测非法依赖/循环依赖并自动要求队长重排；单 AI 波次或串行波次完工自动提交阶段检查点，确保下一波并行 Worktree 100% 看到上一波最新代码，前置波次失败自动阻断后续依赖波次；
   - **官方剩余额度感知智能派活**：主控队长派活前自动并发拉取全员实时官方剩余额度，结合「模型强弱 + 思考强度 + 剩余额度」动态分工——低额度（≤15%）高阶模型优先保留给疑难核心任务，常规任务优先派给额度充裕的队友；
-  - **事务级 Git Worktree 隔离 & 跨重启三态无损回滚**：并行派出 ≥2 位 AI 改代码时自动分配独立 `.yijie/worktrees/` 分支隔离；隔离失败自动降级安全串行；任何 `git add`/`commit` 失败立即中止并完整保留现场绝不丢代码；合并时自动审计是否修改测试文件并提醒验收；快照同时记录 `staged` 与全量树对象并持久化至 `.yijie/last_snapshot.json`，**重启软件后仍可 100% 还原 `staged`/`unstaged`/`untracked` 三态**；
-  - **程序级自动验收硬门禁、进程树清理 & 自动化测试**：可配置工作区验收命令及超时上限（30~1800 秒），超时自动 `taskkill /T /F` 清理整棵进程树防残留；开启**严格门禁**后命令失败将由程序强制阻止交付；配套 11 项核心安全、Worktree 与 DAG 自动化单元测试（`npm test`）。
+  - **停止保现场 & 多版本防 GC 事务回滚**：并行派出 ≥2 位 AI 改代码时自动分配独立 `.yijie/worktrees/` 分支隔离；隔离失败自动降级安全串行；**点击停止任务仅清理空目录、完整保留所有已有改动的 Worktree 现场**；整轮任务前创建总事务检查点（通过 `refs/yijie/snapshots/` 锚定防 Git GC，保留多版本历史且回滚前自动备份），跨重启 100% 还原 `staged`/`unstaged`/`untracked`/删除态；
+  - **统一严格门禁、进程树清理 & 16 项自动化测试**：自动验收命令超时等待 `taskkill /T /F` 彻底释放进程树与句柄；消除关键流程空 `catch`，合并失败、子任务失败与验收失败统一纳入严格门禁；配套 16 项核心安全、Worktree 与 DAG 自动化单元测试（`npm test`）。
 - **万能客户端内置文件预览舱 & 智能右键（v2.4.0）**：
   - 支持在右侧分屏直接 **实时运行 HTML 网页/小游戏**、**高清查看图片**、**语法高亮预览代码 / 日志 / 脚本 / 文本** 并一键复制；
   - 针对网页、图片、代码、脚本、文件夹等不同文件类型自动提供差异化右键菜单与最佳打开方式。

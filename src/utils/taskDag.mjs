@@ -92,7 +92,7 @@ export function parseTaskDirectives(text) {
  */
 export function buildDagWaves(items) {
   if (!Array.isArray(items) || !items.length) {
-    return { waves: [], hasDependencies: false, hasCycle: false };
+    return { waves: [], hasDependencies: false, hasCycle: false, invalidDependencies: [] };
   }
 
   const byId = new Map();
@@ -102,15 +102,23 @@ export function buildDagWaves(items) {
   }
 
   let hasDependencies = false;
+  const invalidDependencies = [];
   const remaining = new Map();
   for (const [id, item] of byId.entries()) {
-    const validDeps = Array.from(
-      new Set(
-        (item.dependsOn || [])
-          .map((d) => String(d).trim().toUpperCase())
-          .filter((d) => d && d !== id && byId.has(d))
-      )
-    );
+    const validDeps = [];
+    const seenDeps = new Set();
+    for (const rawDep of item.dependsOn || []) {
+      const d = String(rawDep || '').trim().toUpperCase();
+      if (!d || seenDeps.has(d)) continue;
+      seenDeps.add(d);
+      if (d === id) {
+        invalidDependencies.push({ taskId: id, dep: d, reason: 'self' });
+      } else if (!byId.has(d)) {
+        invalidDependencies.push({ taskId: id, dep: d, reason: 'missing' });
+      } else {
+        validDeps.push(d);
+      }
+    }
     if (validDeps.length > 0) hasDependencies = true;
     remaining.set(id, { ...item, dependsOn: validDeps });
   }
@@ -149,5 +157,5 @@ export function buildDagWaves(items) {
     }
   }
 
-  return { waves, hasDependencies, hasCycle };
+  return { waves, hasDependencies, hasCycle, invalidDependencies };
 }

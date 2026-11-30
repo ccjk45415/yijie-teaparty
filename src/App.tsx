@@ -762,10 +762,85 @@ export default function App() {
             `   （系统会自动按拓扑波次调度：同一波次内不同队友真正并发执行并自动合并回主分支，下一波基于最新主分支继续开发！）`
         );
 
+        // 整轮多波次主控任务开始前，先创建「整轮总事务回滚点」（带 Git ref 防 GC），
+        // 确保无论后续跑几个波次，顶部「一键回滚」都能一键撤销整轮开发而不被中间波次覆盖！
+        let runLevelSnapshot: any = null;
+        if (group.workspacePath && window.teaparty.createRollbackSnapshot) {
+          try {
+            const snap = await window.teaparty.createRollbackSnapshot(
+              group.workspacePath,
+              `主控分工整轮任务前总快照（${new Date().toLocaleTimeString()}）`
+            );
+            if (snap?.ok && snap.headSha) {
+              runLevelSnapshot = snap;
+              setLastRollbackSnapshot({
+                groupId: group.id,
+                workspacePath: group.workspacePath,
+                summary: snap.summary || `整轮任务前总快照 (${snap.headSha.slice(0, 7)})`,
+                snapshot: snap,
+              });
+            }
+          } catch (e: any) {
+            appendMessage(group.id, {
+              id: crypto.randomUUID(),
+              groupId: group.id,
+              senderType: 'system',
+              senderId: 'system',
+              senderName: '茶话会中枢',
+              content: `⚠️ 创建整轮事务回滚快照异常：${e?.message || '未知错误'}`,
+              timestamp: new Date().toISOString(),
+            });
+          }
+        }
+
+        const isAgentReplyError = (reply: string) => {
+          const t = String(reply || '').trim();
+          if (!t) return true;
+          return /^(❌|\[错误\]|\[调用失败\]|API\s*请求失败|Error:|错误：)/i.test(t);
+        };
+
         let reworkRound = 0;
         while (!cancelledRef.current && teammates.length) {
-          const dag = parseAssigned(leaderReply);
+          let dag = parseAssigned(leaderReply);
           if (!dag.waves.length) break;
+
+          // DAG 非法依赖或循环依赖校验：不再静默丢弃，先自动让队长重新规划一次！
+          if ((dag.invalidDependencies.length > 0 || dag.hasCycle) && !cancelledRef.current) {
+            const issueLines: string[] = [];
+            if (dag.invalidDependencies.length > 0) {
+              issueLines.push(
+                ...dag.invalidDependencies.map(
+                  (d) =>
+                    d.reason === 'self'
+                      ? `- 任务 ${d.taskId} 不能依赖自身 (${d.dep})`
+                      : `- 任务 ${d.taskId} 引用了不存在的前置任务编号 ${d.dep}`
+                )
+              );
+            }
+            if (dag.hasCycle) {
+              issueLines.push('- 任务依赖关系存在循环依赖（环路）');
+            }
+            appendMessage(group.id, {
+              id: crypto.randomUUID(),
+              groupId: group.id,
+              senderType: 'system',
+              senderId: 'system',
+              senderName: '茶话会中枢',
+              content: `⚠️ 检测到 DAG 任务依赖异常，正在要求队长重新规划：\n${issueLines.join('\n')}`,
+              timestamp: new Date().toISOString(),
+            });
+            const replanReply = await invokeSingleAgent(
+              leader,
+              group,
+              `你刚才输出的任务依赖图存在以下错误，系统已拒绝按错误依赖直接执行：\n${issueLines.join('\n')}\n请立即修正任务编号与 after: 依赖关系，重新输出完整、无环且引用有效的 [TASK:...] 清单（可选队友：\n${roster}）。`
+            );
+            if (cancelledRef.current) break;
+            const replanned = parseAssigned(replanReply);
+            if (replanned.waves.length) {
+              dag = replanned;
+              leaderReply = replanReply;
+            }
+          }
 
           if (dag.waves.length > 1 || dag.hasDependencies) {
             const totalTasks = dag.waves.reduce((sum, w) => sum + w.length, 0);
@@ -782,7 +857,7 @@ export default function App() {
               senderId: 'system',
               senderName: '茶话会中枢',
               content: `🧭 DAG 依赖调度已启动（共 ${totalTasks} 项任务，分 ${dag.waves.length} 波次）：\n${planDesc}${
-                dag.hasCycle ? '\n⚠️ 检测到任务存在循环依赖，已自动破环并降级为安全串行波次。' : ''
+                dag.hasCycle ? '\n⚠️ 重排后仍存在循环依赖，已安全破环降级为串行波次。' : ''
               }`,
               timestamp: new Date().toISOString(),
             });
@@ -790,6 +865,7 @@ export default function App() {
 
           let mergeReportPrompt = '';
           let waveAborted = false;
+          let waveTaskFailed = false;
 
           for (let waveIdx = 0; waveIdx < dag.waves.length; waveIdx++) {
             if (cancelledRef.current) break;
@@ -871,6 +947,7 @@ export default function App() {
               }
             }
 
+            let thisWaveFailedCount = 0;
             const runAgentItems = async (items: typeof waveItems) => {
               const wt = wtByAgent.get(items[0].ag.id);
               const targetGroup = wt ? { ...group, workspacePath: wt.worktreePath } : group;
@@ -889,19 +966,29 @@ export default function App() {
                 const depNote = item.dependsOn.length
                   ? `（前置依赖任务 ${item.dependsOn.join('、')} 已完成并合入当前工作区，请基于最新代码继续开发。）`
                   : '';
-                await invokeSingleAgent(
-                  item.ag,
-                  targetGroup,
-                  `队长 ${leader.name} 分配给你子任务 [${item.dagId}]：【${item.title}】。${depNote}${
-                    wt
-                      ? `（已为你分配专属 Git Worktree 隔离目录：${wt.worktreePath}，请直接在此目录内完成改动，完工后系统会自动检测冲突并合并回主分支。）`
-                      : fallbackSerial
-                        ? '（当前因未启用 Git Worktree 隔离已自动切换为安全串行模式，请专注完成你的子任务并汇报结果。）'
-                        : byAgent.size > 1
-                          ? '（当前为多成员并行协作，请专注负责你自己的子任务，避免修改其他队友负责的无关文件。）'
-                          : ''
-                  }请充分使用技能完成并在群里汇报成果和文件路径。`
-                );
+                let replyText = '';
+                let taskErrored = false;
+                try {
+                  replyText = await invokeSingleAgent(
+                    item.ag,
+                    targetGroup,
+                    `队长 ${leader.name} 分配给你子任务 [${item.dagId}]：【${item.title}】。${depNote}${
+                      wt
+                        ? `（已为你分配专属 Git Worktree 隔离目录：${wt.worktreePath}，请直接在此目录内完成改动，完工后系统会自动检测冲突并合并回主分支。）`
+                        : fallbackSerial
+                          ? '（当前因未启用 Git Worktree 隔离已自动切换为安全串行模式，请专注完成你的子任务并汇报结果。）'
+                          : byAgent.size > 1
+                            ? '（当前为多成员并行协作，请专注负责你自己的子任务，避免修改其他队友负责的无关文件。）'
+                            : ''
+                    }请充分使用技能完成并在群里汇报成果和文件路径。`
+                  );
+                  if (!cancelledRef.current && isAgentReplyError(replyText)) {
+                    taskErrored = true;
+                  }
+                } catch (_) {
+                  taskErrored = true;
+                }
+                if (taskErrored) thisWaveFailedCount++;
                 upsertTask(group.id, {
                   id: item.taskId,
                   dagId: item.dagId,
@@ -910,7 +997,7 @@ export default function App() {
                   title: item.title,
                   assigneeAgentId: item.ag.id,
                   assigneeName: item.ag.name,
-                  status: cancelledRef.current ? 'blocked' : 'done',
+                  status: cancelledRef.current || taskErrored ? 'blocked' : 'done',
                 });
               }
             };
@@ -924,17 +1011,46 @@ export default function App() {
               await Promise.all(Array.from(byAgent.values()).map((items) => runAgentItems(items)));
             }
 
+            // 停止 = 暂停，绝不销毁成果：只清理无改动的空 Worktree，保留所有已有代码改动的现场！
             if (cancelledRef.current) {
               if (activeWorktrees.length && group.workspacePath) {
-                await window.teaparty.cleanupWorktrees(group.workspacePath, activeWorktrees).catch(() => {});
+                try {
+                  const pRes = await window.teaparty.preserveOrCleanupWorktrees(group.workspacePath, activeWorktrees);
+                  if (pRes?.preserved?.length) {
+                    const list = pRes.preserved
+                      .map((p) => `- ${p.agentName}：\`${p.worktreePath}\`（分支 \`${p.branchName}\`）`)
+                      .join('\n');
+                    appendMessage(group.id, {
+                      id: crypto.randomUUID(),
+                      groupId: group.id,
+                      senderType: 'system',
+                      senderId: 'system',
+                      senderName: '茶话会中枢',
+                      content: `⏸️ 任务已停止，以下已完成部分开发的 Worktree 现场已完整保留（未销毁）：\n${list}`,
+                      timestamp: new Date().toISOString(),
+                    });
+                  }
+                } catch (e: any) {
+                  appendMessage(group.id, {
+                    id: crypto.randomUUID(),
+                    groupId: group.id,
+                    senderType: 'system',
+                    senderId: 'system',
+                    senderName: '茶话会中枢',
+                    content: `⚠️ 停止任务时检查 Worktree 状态异常（已保留所有现场目录）：${e?.message || '未知错误'}`,
+                    timestamp: new Date().toISOString(),
+                  });
+                }
               }
               break;
             }
 
-            // 本波并行 Worktree 冲突检测、测试文件改动审计 & 事务级合并（确保下一波直接基于最新主干）
+            // 本波并行 Worktree 冲突检测、测试文件改动审计 & 事务级合并
             if (activeWorktrees.length && group.workspacePath) {
               try {
-                const mergeRes = await window.teaparty.finalizeAndMergeWorktrees(group.workspacePath, activeWorktrees);
+                const mergeRes = await window.teaparty.finalizeAndMergeWorktrees(group.workspacePath, activeWorktrees, {
+                  preserveRunSnapshot: Boolean(runLevelSnapshot),
+                });
                 if (mergeRes?.modifiedTestFiles?.length) {
                   const testList = mergeRes.modifiedTestFiles.join('、');
                   mergeReportPrompt += `\n【⚠️ 测试文件变更提醒】检测到 AI 修改了测试相关文件：${testList}。请在验收时重点核查是否存在删改测试用例以绕过验收的行为！`;
@@ -961,12 +1077,11 @@ export default function App() {
                     content: `⚠️ ${waveLabel ? `[${waveLabel}] ` : ''}${mergeRes?.summary || '合并中止'}\n${detailText}`,
                     timestamp: new Date().toISOString(),
                   });
-                  // 本波合并失败或冲突，立即中止后续依赖波次并保留现场
                   waveAborted = true;
                   break;
                 } else if (mergeRes?.summary) {
                   mergeReportPrompt += `\n【🌿 ${waveLabel ? `${waveLabel} ` : ''}Git Worktree 合并报告】${mergeRes.summary}`;
-                  if (mergeRes.snapshot) {
+                  if (!runLevelSnapshot && mergeRes.snapshot) {
                     setLastRollbackSnapshot({
                       groupId: group.id,
                       workspacePath: group.workspacePath,
@@ -984,7 +1099,88 @@ export default function App() {
                     timestamp: new Date().toISOString(),
                   });
                 }
-              } catch {}
+              } catch (e: any) {
+                waveAborted = true;
+                const errMsg = e?.message || '合并 IPC 调用异常';
+                mergeReportPrompt += `\n【❌ ${waveLabel ? `${waveLabel} ` : ''}Git Worktree 合并异常】${errMsg}（程序已强制中止后续波次并拦截交付）`;
+                appendMessage(group.id, {
+                  id: crypto.randomUUID(),
+                  groupId: group.id,
+                  senderType: 'system',
+                  senderId: 'system',
+                  senderName: '茶话会中枢',
+                  content: `❌ ${waveLabel ? `[${waveLabel}] ` : ''}Git Worktree 合并异常：${errMsg}`,
+                  timestamp: new Date().toISOString(),
+                });
+                break;
+              }
+            } else if (group.workspacePath && waveIdx < dag.waves.length - 1) {
+              // 关键闭环：单 AI 波次 / 串行波次结束后若有后续依赖波次，自动做阶段检查点提交，
+              // 确保下一波并行拉取 Worktree 时 100% 看到上一波的新代码，彻底消除数据断层！
+              try {
+                const cpRes = await window.teaparty.checkpointWorkspaceWave(
+                  group.workspacePath,
+                  waveLabel || `wave-${waveIdx + 1}`
+                );
+                if (!cpRes?.ok) {
+                  waveAborted = true;
+                  mergeReportPrompt += `\n【❌ ${waveLabel} 阶段检查点提交失败】${cpRes?.error || '未知错误'}（已保留工作区并中止后续波次）`;
+                  appendMessage(group.id, {
+                    id: crypto.randomUUID(),
+                    groupId: group.id,
+                    senderType: 'system',
+                    senderId: 'system',
+                    senderName: '茶话会中枢',
+                    content: `❌ ${waveLabel} 阶段提交失败：${cpRes?.error || '未知错误'}，已中止后续波次以防数据断层。`,
+                    timestamp: new Date().toISOString(),
+                  });
+                  break;
+                }
+                if (cpRes.modifiedTestFiles?.length) {
+                  const testList = cpRes.modifiedTestFiles.join('、');
+                  mergeReportPrompt += `\n【⚠️ 测试文件变更提醒】${waveLabel} 修改了测试文件：${testList}。`;
+                }
+                if (cpRes.committed) {
+                  appendMessage(group.id, {
+                    id: crypto.randomUUID(),
+                    groupId: group.id,
+                    senderType: 'system',
+                    senderId: 'system',
+                    senderName: '茶话会中枢',
+                    content: `📌 ${waveLabel} 已提交阶段检查点（${cpRes.files.length} 个文件），下一波次将直接基于最新代码继续开发。`,
+                    timestamp: new Date().toISOString(),
+                  });
+                }
+              } catch (e: any) {
+                waveAborted = true;
+                appendMessage(group.id, {
+                  id: crypto.randomUUID(),
+                  groupId: group.id,
+                  senderType: 'system',
+                  senderId: 'system',
+                  senderName: '茶话会中枢',
+                  content: `❌ ${waveLabel} 阶段检查点异常：${e?.message || '未知错误'}，已中止后续波次。`,
+                  timestamp: new Date().toISOString(),
+                });
+                break;
+              }
+            }
+
+            if (thisWaveFailedCount > 0) {
+              waveTaskFailed = true;
+              mergeReportPrompt += `\n【❌ ${waveLabel || '本波'}存在 ${thisWaveFailedCount} 项子任务执行失败/无有效输出】已阻止解锁后续依赖波次，请排查失败原因！`;
+              if (waveIdx < dag.waves.length - 1) {
+                appendMessage(group.id, {
+                  id: crypto.randomUUID(),
+                  groupId: group.id,
+                  senderType: 'system',
+                  senderId: 'system',
+                  senderName: '茶话会中枢',
+                  content: `🚫 ${waveLabel} 存在 ${thisWaveFailedCount} 项失败任务，已阻止解锁后续依赖波次！`,
+                  timestamp: new Date().toISOString(),
+                });
+                break;
+              }
             }
           }
 
@@ -1001,7 +1197,7 @@ export default function App() {
             });
           }
 
-          // 自动构建 / 测试验收命令闭环（支持自定义超时与程序级硬门禁）
+          // 自动构建 / 测试验收命令闭环（支持自定义超时、消除空 catch 与统一程序级硬门禁）
           let verifyReportPrompt = '';
           let verifyFailed = false;
           let verifyErrTail = '';
@@ -1043,7 +1239,20 @@ export default function App() {
                   });
                 }
               }
-            } catch {}
+            } catch (e: any) {
+              verifyFailed = true;
+              verifyErrTail = String(e?.message || '自动验收 IPC 执行异常');
+              verifyReportPrompt = `\n【❌ 自动验收调用异常】${verifyErrTail}（无法确认验收成功，严格门禁禁止放行！）`;
+              appendMessage(group.id, {
+                id: crypto.randomUUID(),
+                groupId: group.id,
+                senderType: 'system',
+                senderId: 'system',
+                senderName: '茶话会中枢',
+                content: `❌ 自动验收调用异常：${verifyErrTail}`,
+                timestamp: new Date().toISOString(),
+              });
+            }
           }
 
           const reviewReply = await invokeSingleAgent(
@@ -1061,17 +1270,25 @@ export default function App() {
 
           const hasExplicitTasks = /\[TASK:[^\]]*@[^\]]+\]/i.test(reviewReply);
           const saysRework = /需返工|打回|暂不交付|未通过/.test(reviewReply) && !/验收通过|已通过验收/.test(reviewReply);
-          const hardBlockedByVerify = verifyFailed && strictVerifyGate;
+          // 统一门禁原则：无法确认成功（验收失败 / 合并冲突或异常 / 子任务失败），绝不允许宣告交付！
+          const hardBlockedByVerify = strictVerifyGate && (verifyFailed || waveAborted || waveTaskFailed);
 
           if (!autoRework) {
             if (hardBlockedByVerify) {
+              const reasons = [
+                verifyFailed ? `验收命令 \`${verifyCmd}\` 未通过` : '',
+                waveAborted ? 'Worktree 合并/阶段提交失败' : '',
+                waveTaskFailed ? '存在失败子任务' : '',
+              ]
+                .filter(Boolean)
+                .join('、');
               appendMessage(group.id, {
                 id: crypto.randomUUID(),
                 groupId: group.id,
                 senderType: 'system',
                 senderId: 'system',
                 senderName: '茶话会中枢',
-                content: `🚫 严格验收门禁已拦截交付：命令 \`${verifyCmd}\` 未通过。请修复报错、开启自动返工，或点击顶部「一键回滚」撤销合并。`,
+                content: `🚫 严格门禁已拦截交付（原因：${reasons}）。请修复报错、开启自动返工，或点击顶部「一键回滚」撤销整轮修改。`,
                 timestamp: new Date().toISOString(),
               });
             }

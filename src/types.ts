@@ -1,6 +1,6 @@
 import type { AppLanguage } from './i18n';
 
-export const APP_VERSION = '2.7.0';
+export const APP_VERSION = '2.8.0';
 export const GITHUB_REPO = 'ccjk45415/yijie-teaparty';
 
 export type AgentEngineType = 'antigravity' | 'codex' | 'claudeCode' | 'dshOpenCode' | 'customApi' | 'dshCli';
@@ -469,7 +469,8 @@ declare global {
       }>;
       finalizeAndMergeWorktrees: (
         workspace: string,
-        worktrees: any[]
+        worktrees: any[],
+        opts?: { preserveRunSnapshot?: boolean }
       ) => Promise<{
         ok: boolean;
         hasConflict?: boolean;
@@ -481,10 +482,12 @@ declare global {
         merged?: { agentName: string; files: string[] }[];
         snapshot?: {
           id: string;
+          gitRef?: string;
           repoRoot: string;
           headSha: string;
           branch: string;
           treeSha?: string;
+          stagedTreeSha?: string;
           stashSha?: string;
           summary?: string;
           createdAt: string;
@@ -492,6 +495,40 @@ declare global {
         summary?: string;
       }>;
       cleanupWorktrees: (workspace: string, worktrees: any[]) => Promise<{ ok: boolean }>;
+      preserveOrCleanupWorktrees: (
+        workspace: string,
+        worktrees: any[]
+      ) => Promise<{
+        ok: boolean;
+        preserved: { agentName: string; worktreePath: string; branchName: string }[];
+        cleaned: string[];
+      }>;
+      checkpointWorkspaceWave: (
+        workspace: string,
+        label?: string
+      ) => Promise<{
+        ok: boolean;
+        skipped?: boolean;
+        committed?: boolean;
+        headSha?: string;
+        files: string[];
+        modifiedTestFiles: string[];
+        error?: string;
+      }>;
+      createRollbackSnapshot: (
+        workspace: string,
+        summary?: string
+      ) => Promise<{
+        ok: boolean;
+        id?: string;
+        gitRef?: string;
+        repoRoot?: string;
+        headSha?: string;
+        branch?: string;
+        summary?: string;
+        error?: string;
+      }>;
+      listRollbackSnapshots: (workspace: string) => Promise<any[]>;
       rollbackWorkspace: (workspace: string, snapshot: any) => Promise<{ ok: boolean; message?: string; error?: string }>;
       loadLastRollbackSnapshot: (workspace: string) => Promise<{
         id: string;

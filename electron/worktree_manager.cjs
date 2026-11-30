@@ -29,18 +29,25 @@ function runGit(cwd, args, timeout = 30000, extraEnv = null) {
 }
 
 function killProcessTree(pid) {
-  if (!pid) return;
-  try {
-    if (process.platform === 'win32') {
-      execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => {});
-    } else {
-      try {
-        process.kill(-pid, 'SIGKILL');
-      } catch (_) {
-        process.kill(pid, 'SIGKILL');
+  return new Promise((resolve) => {
+    if (!pid) return resolve();
+    try {
+      if (process.platform === 'win32') {
+        execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: 5000 }, () => {
+          setTimeout(resolve, 150);
+        });
+      } else {
+        try {
+          process.kill(-pid, 'SIGKILL');
+        } catch (_) {
+          try { process.kill(pid, 'SIGKILL'); } catch (__) {}
+        }
+        setTimeout(resolve, 100);
       }
+    } catch (_) {
+      resolve();
     }
-  } catch (_) {}
+  });
 }
 
 function ensureExcludePattern(gitDir, pattern) {
@@ -58,11 +65,35 @@ function getSnapshotFilePath(repoRoot) {
   return path.join(repoRoot, '.yijie', 'last_snapshot.json');
 }
 
-function saveSnapshotMetadata(repoRoot, snapshot) {
+function getSnapshotHistoryPath(repoRoot) {
+  return path.join(repoRoot, '.yijie', 'snapshots.json');
+}
+
+function readSnapshotHistoryRaw(repoRoot) {
   try {
-    const fp = getSnapshotFilePath(repoRoot);
-    fs.mkdirSync(path.dirname(fp), { recursive: true });
-    fs.writeFileSync(fp, JSON.stringify(snapshot, null, 2), 'utf8');
+    const fp = getSnapshotHistoryPath(repoRoot);
+    if (!fs.existsSync(fp)) return [];
+    const parsed = JSON.parse(fs.readFileSync(fp, 'utf8'));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function saveSnapshotMetadata(repoRoot, snapshot, opts = {}) {
+  try {
+    const lastFp = getSnapshotFilePath(repoRoot);
+    const histFp = getSnapshotHistoryPath(repoRoot);
+    fs.mkdirSync(path.dirname(lastFp), { recursive: true });
+
+    const history = readSnapshotHistoryRaw(repoRoot).filter((s) => s && s.id !== snapshot.id);
+    history.unshift(snapshot);
+    const trimmed = history.slice(0, 12);
+    fs.writeFileSync(histFp, JSON.stringify(trimmed, null, 2), 'utf8');
+
+    if (opts.updateLatest !== false) {
+      fs.writeFileSync(lastFp, JSON.stringify(snapshot, null, 2), 'utf8');
+    }
     return { ok: true };
   } catch (e) {
     return { ok: false, error: String(e?.message || e) };
@@ -115,26 +146,28 @@ async function inspectGitWorkspace(workspace) {
 }
 
 /**
- * 事务级无损快照：
- * 1) 读取真实索引的 stagedTreeSha，保留原本已暂存（staged）与未暂存（unstaged）的区别；
- * 2) 使用临时 GIT_INDEX_FILE 捕获包含所有已跟踪修改与未跟踪文件的完整 treeSha；
- * 3) 全程不改动当前工作区与真实索引，并持久化至 .yijie/last_snapshot.json。
+ * 事务级多版本无损快照（带 Git ref 防 GC 锚定）：
+ * 1) 读取真实索引 stagedTreeSha，保留原本已暂存（staged）与未暂存（unstaged）区别；
+ * 2) 使用临时 GIT_INDEX_FILE 捕获含已跟踪修改、删除及未跟踪文件的完整 treeSha；
+ * 3) 用 git update-ref refs/yijie/snapshots/<id> 锚定对象防止被 git gc 回收；
+ * 4) 严格检查元数据落盘，失败直接返回 ok:false，绝不静默忽略。
  */
-async function createRollbackSnapshot(workspace, summary = '') {
+async function createRollbackSnapshot(workspace, summary = '', opts = {}) {
   const info = await inspectGitWorkspace(workspace);
   if (!info.isGit) return { ok: false, error: info.reason };
 
   ensureExcludePattern(info.gitDir, '.yijie/');
 
+  const snapId = `snap-${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 6)}`;
   let treeSha = '';
   let stagedTreeSha = '';
   let snapshotCommitSha = '';
   if (info.dirty) {
-    // 捕获当前真实暂存区树对象（用于回滚时精确恢复 staged 状态）
     const stagedRes = await runGit(info.repoRoot, ['write-tree']);
-    if (stagedRes.ok && stagedRes.stdout) {
-      stagedTreeSha = stagedRes.stdout;
+    if (!stagedRes.ok || !stagedRes.stdout) {
+      return { ok: false, error: `读取当前暂存区失败：${stagedRes.stderr || stagedRes.stdout}` };
     }
+    stagedTreeSha = stagedRes.stdout;
 
     const tmpIndex = path.join(os.tmpdir(), `yijie-idx-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`);
     try {
@@ -153,12 +186,13 @@ async function createRollbackSnapshot(workspace, summary = '') {
       treeSha = treeRes.stdout;
       const commitRes = await runGit(
         info.repoRoot,
-        ['commit-tree', treeSha, '-p', info.headSha, '-m', 'yijie-rollback-snapshot'],
+        ['commit-tree', treeSha, '-p', info.headSha, '-m', `yijie-rollback-snapshot(${snapId})`],
         30000
       );
-      if (commitRes.ok && commitRes.stdout) {
-        snapshotCommitSha = commitRes.stdout;
+      if (!commitRes.ok || !commitRes.stdout) {
+        return { ok: false, error: `创建快照提交对象失败：${commitRes.stderr || commitRes.stdout}` };
       }
+      snapshotCommitSha = commitRes.stdout;
     } finally {
       try {
         if (fs.existsSync(tmpIndex)) fs.unlinkSync(tmpIndex);
@@ -166,9 +200,18 @@ async function createRollbackSnapshot(workspace, summary = '') {
     }
   }
 
+  // 通过 refs/yijie/snapshots/<id> 持久化锚定对象，彻底防止 Git GC 回收
+  const gitRef = `refs/yijie/snapshots/${snapId}`;
+  const refTarget = snapshotCommitSha || info.headSha;
+  const refRes = await runGit(info.repoRoot, ['update-ref', gitRef, refTarget]);
+  if (!refRes.ok) {
+    return { ok: false, error: `锚定快照 Git 引用失败：${refRes.stderr || refRes.stdout}` };
+  }
+
   const snapshot = {
     ok: true,
-    id: `snap-${crypto.randomUUID().slice(0, 8)}`,
+    id: snapId,
+    gitRef,
     repoRoot: info.repoRoot,
     headSha: info.headSha,
     branch: info.branch,
@@ -179,11 +222,30 @@ async function createRollbackSnapshot(workspace, summary = '') {
     summary,
     createdAt: new Date().toISOString(),
   };
-  const saved = saveSnapshotMetadata(info.repoRoot, snapshot);
+
+  const saved = saveSnapshotMetadata(info.repoRoot, snapshot, opts);
   if (!saved.ok) {
-    snapshot.persistWarning = `快照元数据持久化失败：${saved.error}`;
+    return { ok: false, error: `持久化快照元数据失败：${saved.error}` };
   }
   return snapshot;
+}
+
+async function listRollbackSnapshots(workspace) {
+  const info = await inspectGitWorkspace(workspace);
+  if (!info.isGit) return [];
+  const list = readSnapshotHistoryRaw(info.repoRoot);
+  const valid = [];
+  for (const s of list) {
+    if (!s || !s.headSha) continue;
+    const okHead = await runGit(info.repoRoot, ['cat-file', '-e', `${s.headSha}^{commit}`]);
+    if (!okHead.ok) continue;
+    if (s.treeSha) {
+      const okTree = await runGit(info.repoRoot, ['cat-file', '-e', `${s.treeSha}^{tree}`]);
+      if (!okTree.ok) continue;
+    }
+    valid.push(s);
+  }
+  return valid;
 }
 
 async function loadLastRollbackSnapshot(workspace) {
@@ -206,7 +268,14 @@ async function loadLastRollbackSnapshot(workspace) {
   }
 }
 
-async function rollbackWorkspace(workspace, snapshot) {
+/**
+ * 事务级回滚：
+ * 1) 回滚前先自动对当前状态打一份 pre-rollback 保护快照（防止误删快照之后用户新增的文件）；
+ * 2) 使用 git reset --hard + git clean -fd -e .yijie/ 清理多余文件；
+ * 3) 使用 git read-tree --reset -u <treeSha> 精准还原（含原本已删除的跟踪文件也保持删除态！）；
+ * 4) 恢复原本的 stagedTreeSha 暂存态。
+ */
+async function rollbackWorkspace(workspace, snapshot, opts = {}) {
   let snap = snapshot;
   if (!snap || !snap.headSha) {
     snap = await loadLastRollbackSnapshot(workspace);
@@ -216,27 +285,29 @@ async function rollbackWorkspace(workspace, snapshot) {
     return { ok: false, error: '未找到有效的回滚快照信息' };
   }
 
+  let preRollbackBackup = null;
+  if (opts.backupBeforeRollback !== false) {
+    const bk = await createRollbackSnapshot(repoRoot, `回滚前自动保护备份 (目标 ${snap.id})`, { updateLatest: false });
+    if (bk.ok) preRollbackBackup = bk;
+  }
+
   // 1. 重置 HEAD 与已跟踪文件
   const reset = await runGit(repoRoot, ['reset', '--hard', snap.headSha]);
   if (!reset.ok) {
     return { ok: false, error: `回滚 HEAD 失败：${reset.stderr || reset.stdout}` };
   }
 
-  // 2. 清理合并后引入的新未跟踪文件（不带 -x，天然保留 .gitignore 忽略的构建产物与依赖，同时保护 .yijie/）
+  // 2. 清理快照之后引入的新未跟踪文件（不带 -x，天然保留 .gitignore 忽略的依赖与构建产物，同时保护 .yijie/）
   const clean = await runGit(repoRoot, ['clean', '-fd', '-e', '.yijie/']);
   if (!clean.ok) {
     return { ok: false, error: `清理多余未跟踪文件失败：${clean.stderr || clean.stdout}` };
   }
 
-  // 3. 若快照前存在未提交改动，精确还原工作区文件与原本的 staged/unstaged/untracked 三态
+  // 3. 精确还原快照工作区（read-tree --reset -u 会精准删除在快照中已删除的跟踪文件！）
   if (snap.treeSha) {
-    const readTree = await runGit(repoRoot, ['read-tree', snap.treeSha]);
-    if (!readTree.ok) {
-      return { ok: false, error: `读取快照树对象失败：${readTree.stderr || readTree.stdout}` };
-    }
-    const checkout = await runGit(repoRoot, ['checkout-index', '-a', '-f']);
-    if (!checkout.ok) {
-      return { ok: false, error: `还原快照工作区文件失败：${checkout.stderr || checkout.stdout}` };
+    const applyTree = await runGit(repoRoot, ['read-tree', '--reset', '-u', snap.treeSha]);
+    if (!applyTree.ok) {
+      return { ok: false, error: `还原快照工作区树失败：${applyTree.stderr || applyTree.stdout}` };
     }
     if (snap.stagedTreeSha) {
       const restoreStage = await runGit(repoRoot, ['read-tree', snap.stagedTreeSha]);
@@ -260,7 +331,71 @@ async function rollbackWorkspace(workspace, snapshot) {
   }
 
   clearLastRollbackSnapshot(repoRoot);
-  return { ok: true, message: `已完整无损回滚至快照 ${snap.headSha.slice(0, 7)}（含暂存态与未跟踪文件）` };
+  return {
+    ok: true,
+    backupSnapshotId: preRollbackBackup?.id || '',
+    message: `已完整无损回滚至快照 ${snap.headSha.slice(0, 7)}（含暂存态、删除态与未跟踪文件${
+      preRollbackBackup ? `；回滚前状态已自动备份为 ${preRollbackBackup.id}` : ''
+    }）`,
+  };
+}
+
+/**
+ * DAG 单智能体波次 / 串行波次阶段性提交：
+ * 确保上一波在主工作区产生的新代码进入 Git HEAD，使下一波并行拉取 Worktree 时 100% 看到最新框架代码！
+ */
+async function checkpointWorkspaceWave(workspace, label = 'dag-wave') {
+  const info = await inspectGitWorkspace(workspace);
+  if (!info.isGit) {
+    return { ok: true, skipped: true, reason: info.reason, files: [], modifiedTestFiles: [] };
+  }
+  ensureExcludePattern(info.gitDir, '.yijie/');
+
+  const st = await runGit(info.repoRoot, ['status', '--porcelain', '-uall']);
+  if (!st.ok) {
+    return { ok: false, error: `检查波次工作区状态失败：${st.stderr || st.stdout}`, files: [], modifiedTestFiles: [] };
+  }
+  if (!st.stdout) {
+    return { ok: true, skipped: false, committed: false, files: [], modifiedTestFiles: [], headSha: info.headSha };
+  }
+
+  const addRes = await runGit(info.repoRoot, ['add', '-A']);
+  if (!addRes.ok) {
+    return { ok: false, error: `阶段暂存失败（已保留工作区）：${addRes.stderr || addRes.stdout}`, files: [], modifiedTestFiles: [] };
+  }
+  const diffCached = await runGit(info.repoRoot, ['diff', '--cached', '--name-only']);
+  if (!diffCached.ok) {
+    return { ok: false, error: `读取阶段变更列表失败：${diffCached.stderr || diffCached.stdout}`, files: [], modifiedTestFiles: [] };
+  }
+  const files = diffCached.stdout
+    ? diffCached.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)
+    : [];
+  if (!files.length) {
+    return { ok: true, skipped: false, committed: false, files: [], modifiedTestFiles: [], headSha: info.headSha };
+  }
+
+  const commitRes = await runGit(info.repoRoot, [
+    '-c', 'user.name=Yijie-TeaParty',
+    '-c', 'user.email=yijie@local',
+    'commit', '-m', `yijie-dag(${label}): wave checkpoint`,
+  ]);
+  if (!commitRes.ok) {
+    return {
+      ok: false,
+      error: `阶段检查点提交失败（已保留所有改动，未丢失）：${commitRes.stderr || commitRes.stdout}`,
+      files,
+      modifiedTestFiles: files.filter(isTestFilePath),
+    };
+  }
+  const newHead = await runGit(info.repoRoot, ['rev-parse', 'HEAD']);
+  return {
+    ok: true,
+    skipped: false,
+    committed: true,
+    headSha: newHead.stdout || info.headSha,
+    files,
+    modifiedTestFiles: files.filter(isTestFilePath),
+  };
 }
 
 async function createParallelWorktrees(workspace, agents) {
@@ -298,7 +433,56 @@ async function createParallelWorktrees(workspace, agents) {
   return { ok: true, skipped: false, repoRoot: info.repoRoot, baseSha: info.headSha, worktrees: created };
 }
 
-async function finalizeAndMergeWorktrees(workspace, worktrees) {
+/**
+ * 取消/停止任务时的安全处置：
+ * 「停止 = 暂停，绝不销毁成果」——只清理完全没有任何改动的空 Worktree，
+ * 凡是已有未提交修改或已提交记录的 Worktree 完整保留目录与分支！
+ */
+async function preserveOrCleanupWorktrees(workspace, worktrees) {
+  if (!Array.isArray(worktrees) || !worktrees.length) {
+    return { ok: true, preserved: [], cleaned: [] };
+  }
+  const repoRoot = worktrees[0]?.repoRoot || workspace;
+  const preserved = [];
+  const toClean = [];
+
+  for (const wt of worktrees) {
+    if (!wt.worktreePath || !fs.existsSync(wt.worktreePath)) {
+      toClean.push(wt);
+      continue;
+    }
+    const st = await runGit(wt.worktreePath, ['status', '--porcelain', '-uall']);
+    const baseRef = wt.baseSha || 'HEAD';
+    const cnt = await runGit(repoRoot, ['rev-list', '--count', `${baseRef}..${wt.branchName}`]);
+    const hasChanges = !st.ok || Boolean(st.stdout) || (cnt.ok && Number(cnt.stdout || '0') > 0);
+    if (hasChanges) {
+      preserved.push({
+        agentName: wt.agentName,
+        worktreePath: wt.worktreePath,
+        branchName: wt.branchName,
+      });
+    } else {
+      toClean.push(wt);
+    }
+  }
+
+  if (toClean.length) {
+    // 若同一 baseDir 下仍有被保留的 worktree，不删除整个 baseDir
+    const preservedBaseDirs = new Set(
+      worktrees.filter((w) => preserved.some((p) => p.worktreePath === w.worktreePath)).map((w) => w.baseDir)
+    );
+    const cleanPayload = toClean.map((w) => (preservedBaseDirs.has(w.baseDir) ? { ...w, baseDir: '' } : w));
+    await cleanupWorktrees(repoRoot, cleanPayload);
+  }
+
+  return {
+    ok: true,
+    preserved,
+    cleaned: toClean.map((w) => w.agentName),
+  };
+}
+
+async function finalizeAndMergeWorktrees(workspace, worktrees, opts = {}) {
   if (!Array.isArray(worktrees) || !worktrees.length) {
     return { ok: true, merged: [], conflictedFiles: [], modifiedTestFiles: [], summary: '' };
   }
@@ -308,7 +492,7 @@ async function finalizeAndMergeWorktrees(workspace, worktrees) {
   for (const wt of worktrees) {
     if (!fs.existsSync(wt.worktreePath)) continue;
 
-    // 1. 严格检查 git status / add / commit：任何一步失败立即中止合并并保留 Worktree 现场，绝不清理丢代码！
+    // 1. 严格检查 git status / add / commit：任何一步失败立即中止合并并保留 Worktree 现场
     const st = await runGit(wt.worktreePath, ['status', '--porcelain', '-uall']);
     if (!st.ok) {
       return {
@@ -446,8 +630,10 @@ async function finalizeAndMergeWorktrees(workspace, worktrees) {
     };
   }
 
-  // 4. 合并前创建事务级无损持久化回滚快照
-  const snapshot = await createRollbackSnapshot(repoRoot, '并行合并前自动快照');
+  // 4. 合并前创建波次级事务快照（如果外层已经创建整轮总快照，不覆盖 last_snapshot.json）
+  const snapshot = await createRollbackSnapshot(repoRoot, '并行合并前自动快照', {
+    updateLatest: !opts.preserveRunSnapshot,
+  });
   if (!snapshot.ok) {
     return {
       ok: false,
@@ -470,7 +656,7 @@ async function finalizeAndMergeWorktrees(workspace, worktrees) {
     ]);
     if (!mRes.ok) {
       await runGit(repoRoot, ['merge', '--abort']);
-      const rbRes = await rollbackWorkspace(repoRoot, snapshot);
+      const rbRes = await rollbackWorkspace(repoRoot, snapshot, { backupBeforeRollback: false });
       const rbNote = rbRes.ok
         ? '主工作区已通过事务快照完整回滚保护。'
         : `⚠️ 自动回滚时遇到异常（${rbRes.error}），请手动检查主工作区！`;
@@ -492,12 +678,12 @@ async function finalizeAndMergeWorktrees(workspace, worktrees) {
     merged.push({ agentName: entry.agentName, files: entry.files, commitCount: entry.commitCount });
   }
 
-  // 5. 全部合并成功后才清理临时 Worktree 与临时分支，并将摘要写回持久化快照
+  // 5. 全部合并成功后才清理临时 Worktree 与临时分支
   await cleanupWorktrees(repoRoot, worktrees);
   const totalFiles = merged.reduce((sum, m) => sum + m.files.length, 0);
-  const summary = `已无冲突合并 ${merged.length} 位 AI 的并行成果（共 ${totalFiles} 个文件），已生成可跨重启的一键回滚快照。`;
+  const summary = `已无冲突合并 ${merged.length} 位 AI 的并行成果（共 ${totalFiles} 个文件），已记录多版本事务检查点。`;
   snapshot.summary = summary;
-  saveSnapshotMetadata(repoRoot, snapshot);
+  saveSnapshotMetadata(repoRoot, snapshot, { updateLatest: !opts.preserveRunSnapshot });
 
   return {
     ok: true,
@@ -543,7 +729,7 @@ function runVerifyCommand(workspace, command, timeoutSec = 180) {
     if (!workspace || !fs.existsSync(workspace)) {
       return resolve({ ok: false, exitCode: 1, output: '错误：未绑定有效的工作区目录' });
     }
-    const clampedSec = Math.max(5, Math.min(1800, Number(timeoutSec) || 180));
+    const clampedSec = Math.max(1, Math.min(1800, Number(timeoutSec) || 180));
     const timeoutMs = clampedSec * 1000;
     const startAt = Date.now();
 
@@ -577,8 +763,7 @@ function runVerifyCommand(workspace, command, timeoutSec = 180) {
 
     const timer = setTimeout(() => {
       timedOut = true;
-      killProcessTree(child.pid);
-      setTimeout(() => finish(124), 400);
+      killProcessTree(child.pid).then(() => finish(124));
     }, timeoutMs);
 
     child.stdout.on('data', (chunk) => {
@@ -602,10 +787,13 @@ function runVerifyCommand(workspace, command, timeoutSec = 180) {
 module.exports = {
   inspectGitWorkspace,
   createRollbackSnapshot,
+  listRollbackSnapshots,
   loadLastRollbackSnapshot,
   clearLastRollbackSnapshot,
   rollbackWorkspace,
+  checkpointWorkspaceWave,
   createParallelWorktrees,
+  preserveOrCleanupWorktrees,
   finalizeAndMergeWorktrees,
   cleanupWorktrees,
   runVerifyCommand,

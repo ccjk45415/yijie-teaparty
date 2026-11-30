@@ -329,3 +329,123 @@ test('DAG 调度器: 兼容旧格式、支持多依赖分波次拓扑排序及�
   assert.equal(cyclicDag.waves.length, 2);
 });
 
+test('DAG 全链路: 单 AI 波次阶段提交后，下一波并行 Worktree 100% 看到新框架代码', async () => {
+  const repo = makeTempGitRepo();
+  try {
+    // Wave 1（单 AI）：直接在主工作区写入框架文件，未手动 commit
+    fs.writeFileSync(path.join(repo, 'core_framework.js'), 'export const VERSION = 1;\n', 'utf8');
+    const cpRes = await worktreeManager.checkpointWorkspaceWave(repo, 'wave-1');
+    assert.equal(cpRes.ok, true);
+    assert.equal(cpRes.committed, true);
+    assert.ok(cpRes.files.includes('core_framework.js'));
+
+    // Wave 2（双 AI 并行）：拉取 Worktree，两个 AI 都必须能直接看到 Wave 1 的 core_framework.js！
+    const wtRes = await worktreeManager.createParallelWorktrees(repo, [
+      { id: 'ag1', name: '成员A' },
+      { id: 'ag2', name: '成员B' },
+    ]);
+    assert.equal(wtRes.ok, true);
+    for (const wt of wtRes.worktrees) {
+      const f = path.join(wt.worktreePath, 'core_framework.js');
+      assert.equal(fs.existsSync(f), true, `${wt.agentName} 应能看到 Wave 1 的新框架代码`);
+      assert.match(fs.readFileSync(f, 'utf8'), /VERSION = 1/);
+    }
+
+    await worktreeManager.cleanupWorktrees(repo, wtRes.worktrees);
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('停止保现场: preserveOrCleanupWorktrees 保留有改动的 Worktree，仅清理空 Worktree', async () => {
+  const repo = makeTempGitRepo();
+  try {
+    const wtRes = await worktreeManager.createParallelWorktrees(repo, [
+      { id: 'ag1', name: '有产出的A' },
+      { id: 'ag2', name: '未动工的B' },
+    ]);
+    assert.equal(wtRes.ok, true);
+    const [wtA, wtB] = wtRes.worktrees;
+
+    // A 写了半小时代码，B 还没动文件
+    const aFile = path.join(wtA.worktreePath, 'half_done.ts');
+    fs.writeFileSync(aFile, 'export const work = true;', 'utf8');
+
+    const pRes = await worktreeManager.preserveOrCleanupWorktrees(repo, wtRes.worktrees);
+    assert.equal(pRes.ok, true);
+    assert.equal(pRes.preserved.length, 1);
+    assert.equal(pRes.preserved[0].agentName, '有产出的A');
+    assert.equal(pRes.cleaned.length, 1);
+    assert.equal(pRes.cleaned[0], '未动工的B');
+
+    // 验证 A 的成果完好保留，B 的空目录已清理
+    assert.equal(fs.existsSync(aFile), true);
+    assert.equal(fs.existsSync(wtB.worktreePath), false);
+
+    await worktreeManager.cleanupWorktrees(repo, [wtA]);
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('多版本防 GC 事务快照: 锚定 git ref、回滚前自动备份且精准保持已删除文件为删除态', async () => {
+  const repo = makeTempGitRepo();
+  try {
+    fs.writeFileSync(path.join(repo, 'to_be_deleted.txt'), 'old', 'utf8');
+    git(repo, ['add', '-A']);
+    git(repo, ['commit', '-m', 'add deletable']);
+
+    // 在快照前删除一个已跟踪文件
+    fs.unlinkSync(path.join(repo, 'to_be_deleted.txt'));
+    const snap = await worktreeManager.createRollbackSnapshot(repo, '含删除态的总快照');
+    assert.equal(snap.ok, true);
+    assert.ok(snap.gitRef.startsWith('refs/yijie/snapshots/'));
+
+    // 验证 Git ref 已真实锚定防 GC
+    const refSha = git(repo, ['rev-parse', snap.gitRef]);
+    assert.ok(refSha.length >= 7);
+
+    // 模拟后续合并又写回了新文件与用户新文件
+    fs.writeFileSync(path.join(repo, 'to_be_deleted.txt'), 'resurrected', 'utf8');
+    fs.writeFileSync(path.join(repo, 'user_after_snap.txt'), 'user wrote later', 'utf8');
+
+    const rbRes = await worktreeManager.rollbackWorkspace(repo, snap);
+    assert.equal(rbRes.ok, true, rbRes.error);
+    assert.ok(rbRes.backupSnapshotId, '回滚前应自动生成保护备份快照');
+
+    // 关键验证：原本在快照前被删除的跟踪文件，回滚后必须仍然处于已删除状态！
+    assert.equal(fs.existsSync(path.join(repo, 'to_be_deleted.txt')), false);
+    assert.equal(fs.existsSync(path.join(repo, 'user_after_snap.txt')), false);
+
+    // 多版本快照列表应同时包含总快照与回滚前保护备份
+    const history = await worktreeManager.listRollbackSnapshots(repo);
+    assert.ok(history.length >= 2);
+    assert.ok(history.some((s) => s.id === rbRes.backupSnapshotId));
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('DAG 校验: 显式报告引用不存在任务编号与自依赖，不再静默丢弃', () => {
+  const parsed = parseTaskDirectives(
+    '[TASK:T1 after:T1 @A] 自依赖任务\n[TASK:T2 after:T99 @B] 悬空依赖任务'
+  );
+  const dag = buildDagWaves(parsed);
+  assert.equal(dag.invalidDependencies.length, 2);
+  assert.ok(dag.invalidDependencies.some((d) => d.taskId === 'T1' && d.reason === 'self'));
+  assert.ok(dag.invalidDependencies.some((d) => d.taskId === 'T2' && d.dep === 'T99' && d.reason === 'missing'));
+});
+
+test('自动验收命令: 超时时主动清理进程树并返回 timedOut=true', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'yijie-timeout-'));
+  try {
+    const res = await worktreeManager.runVerifyCommand(dir, 'Start-Sleep -Seconds 15', 1);
+    assert.equal(res.ok, false);
+    assert.equal(res.timedOut, true);
+    assert.equal(res.exitCode, 124);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+
