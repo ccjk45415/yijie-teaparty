@@ -28,8 +28,9 @@ contextBridge.exposeInMainWorld('teaparty', {
   exportMarkdown: (defaultName, content) => ipcRenderer.invoke('fs:exportMarkdown', { defaultName, content }),
   sendNotification: (title, body) => ipcRenderer.invoke('app:notify', { title, body }),
 
-  // OpenCode GO / OpenAI 兼容 API 拉取模型列表 & 检查更新
+  // OpenCode GO / OpenAI 兼容 API 拉取模型列表 & 官方账号实时可用模型
   fetchApiModels: (baseUrl, apiKey) => ipcRenderer.invoke('api:fetchModels', { baseUrl, apiKey }),
+  fetchEngineModels: (payload) => ipcRenderer.invoke('engine:fetchModels', payload),
   checkUpdate: (repo) => ipcRenderer.invoke('app:checkUpdate', repo),
   getAppVersion: () => ipcRenderer.invoke('app:getVersion'),
 
@@ -42,6 +43,8 @@ contextBridge.exposeInMainWorld('teaparty', {
   installEngine: (engine) => ipcRenderer.invoke('auth:installEngine', engine),
   loginEngine: (engine, settings) => ipcRenderer.invoke('auth:loginEngine', { engine, settings }),
   getAgentQuota: (agent, settings) => ipcRenderer.invoke('agent:getQuota', { agent, settings }),
+  getAcpStatus: () => ipcRenderer.invoke('acp:status'),
+  resetAcpSessions: () => ipcRenderer.invoke('acp:reset'),
 
   // 运行单个智能体（流式事件通过 onAgentEvent 推送）
   runAgentTurn: (payload) => ipcRenderer.invoke('agent:runTurn', payload),

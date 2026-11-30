@@ -104,6 +104,7 @@ export function LocalAvatar({
 
 export function AgentEditorModal({
   existing,
+  settings,
   bgTheme,
   soundEnabled,
   onClose,
@@ -111,6 +112,7 @@ export function AgentEditorModal({
   onDelete,
 }: {
   existing?: AgentProfile | null;
+  settings?: AppSettings;
   bgTheme?: BgThemePreset;
   soundEnabled?: boolean;
   onClose: () => void;
@@ -160,8 +162,74 @@ export function AgentEditorModal({
   const [fetchMsg, setFetchMsg] = useState('');
   const [fetching, setFetching] = useState(false);
 
+  const [accountModels, setAccountModels] = useState<{ id: string; label?: string; isDefault?: boolean }[]>([]);
+  const [accountModelsSource, setAccountModelsSource] = useState('');
+  const [accountModelsLoading, setAccountModelsLoading] = useState(false);
+  const [accountModelsError, setAccountModelsError] = useState('');
+
+  const loadAccountModels = async (
+    targetEngine: AgentEngineType,
+    opts?: { forceRefresh?: boolean; autoPickIfMissing?: boolean; customBase?: string; customKey?: string }
+  ) => {
+    if (targetEngine === 'dshCli') {
+      setAccountModels([]);
+      setAccountModelsSource('');
+      setAccountModelsError('');
+      return;
+    }
+    const useBase = opts?.customBase ?? baseUrl;
+    const useKey = opts?.customKey ?? apiKey;
+    if ((targetEngine === 'dshOpenCode' || targetEngine === 'customApi') && !useKey.trim()) {
+      setAccountModels([]);
+      setAccountModelsSource('');
+      setAccountModelsError('填写 API Key 后可自动同步该账号可用模型');
+      return;
+    }
+    setAccountModelsLoading(true);
+    setAccountModelsError('');
+    try {
+      const res = await window.teaparty.fetchEngineModels({
+        engineType: targetEngine,
+        settings,
+        baseUrl: useBase,
+        apiKey: useKey,
+        forceRefresh: Boolean(opts?.forceRefresh),
+      });
+      if (res?.ok && Array.isArray(res.models) && res.models.length > 0) {
+        setAccountModels(res.models);
+        setAccountModelsSource(res.source || '');
+        setRemoteModels(res.models.map((m) => m.id));
+        if (opts?.autoPickIfMissing) {
+          const def = res.models.find((m) => m.isDefault) || res.models[0];
+          if (def?.id) setModelName(def.id);
+        }
+      } else {
+        setAccountModels([]);
+        setAccountModelsSource('');
+        setAccountModelsError(res?.error || '');
+      }
+    } catch {
+      setAccountModels([]);
+      setAccountModelsSource('');
+      setAccountModelsError('同步账号可用模型失败');
+    } finally {
+      setAccountModelsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadAccountModels(engineType, {
+      forceRefresh: false,
+      autoPickIfMissing: isNew || engineType !== existing?.engineType,
+    });
+  }, [engineType]);
+
   const accent = argbToHex(accentColorValue);
-  const presets = Array.from(new Set([...ENGINE_META[engineType].models, ...remoteModels]));
+  const displayModels: { id: string; label?: string; isDefault?: boolean }[] =
+    accountModels.length > 0
+      ? accountModels
+      : Array.from(new Set([...ENGINE_META[engineType].models, ...remoteModels])).map((id) => ({ id }));
+  const presets = displayModels.map((m) => m.id);
 
   const handleFetchModels = async () => {
     setFetching(true);
@@ -170,6 +238,9 @@ export function AgentEditorModal({
     setFetching(false);
     if (res.models?.length) {
       setRemoteModels(res.models);
+      setAccountModels(res.models.map((id) => ({ id, label: id })));
+      setAccountModelsSource(engineType === 'dshOpenCode' ? 'OpenCode GO 账号' : 'API /models');
+      setAccountModelsError('');
       setFetchMsg(`已拉取 ${res.models.length} 个模型！`);
     } else {
       setFetchMsg(`失败：${res.error || '无返回'}`);
@@ -294,24 +365,56 @@ export function AgentEditorModal({
           </div>
 
           <div>
-            <div className="text-xs text-slate-400 mb-1">模型 ID（支持手填任意模型）</div>
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-slate-400">模型 ID（支持手填任意模型）</span>
+                {accountModels.length > 0 && (
+                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-400/35 text-emerald-300">
+                    ✓ {accountModelsSource || '已登录账号'}可用 · {accountModels.length} 个
+                  </span>
+                )}
+                {accountModelsLoading && (
+                  <span className="text-[10px] text-cyan-300">正在同步账号可用模型...</span>
+                )}
+              </div>
+              {engineType !== 'dshCli' && (
+                <button
+                  type="button"
+                  disabled={accountModelsLoading}
+                  onClick={() => loadAccountModels(engineType, { forceRefresh: true })}
+                  className="flex items-center gap-1 text-[11px] text-cyan-300 hover:text-cyan-200 disabled:opacity-50 cursor-pointer"
+                  title="重新从当前已登录账号拉取可用模型"
+                >
+                  <RefreshCw size={11} className={accountModelsLoading ? 'animate-spin' : ''} />
+                  <span>刷新账号模型</span>
+                </button>
+              )}
+            </div>
             <input
               value={modelName}
               onChange={(e) => setModelName(e.target.value)}
               className="w-full px-3 py-2 rounded-xl bg-black/35 border border-white/15 focus:border-cyan-400 outline-none text-sm"
             />
-            <div className="flex flex-wrap gap-1.5 mt-2 max-h-24 overflow-y-auto">
-              {presets.map((m) => (
+            {!accountModelsLoading && accountModels.length === 0 && accountModelsError && (
+              <div className="text-[11px] text-amber-300/85 mt-1.5">
+                {accountModelsError}（当前展示默认预设）
+              </div>
+            )}
+            <div className="flex flex-wrap gap-1.5 mt-2 max-h-32 overflow-y-auto pr-0.5">
+              {displayModels.map((m) => (
                 <button
-                  key={m}
-                  onClick={() => setModelName(m)}
+                  key={m.id}
+                  type="button"
+                  onClick={() => setModelName(m.id)}
+                  title={m.label && m.label !== m.id ? `${m.label} (${m.id})` : m.id}
                   className={`px-2.5 py-1 rounded-lg text-[11px] border cursor-pointer transition ${
-                    modelName === m
-                      ? 'bg-cyan-400/20 border-cyan-400 text-white'
+                    modelName === m.id
+                      ? 'bg-cyan-400/20 border-cyan-400 text-white font-medium'
                       : 'bg-white/5 border-white/10 text-slate-300 hover:border-white/30'
                   }`}
                 >
-                  {m}
+                  {m.id}
+                  {m.isDefault ? ' ★' : ''}
                 </button>
               ))}
             </div>
@@ -773,13 +876,21 @@ export function SettingsModal({
   const [localSkills, setLocalSkills] = useState<LocalSkillItem[]>([]);
   const [scanningSkills, setScanningSkills] = useState(false);
   const [customSkillDir, setCustomSkillDir] = useState('');
+  const [acpStatus, setAcpStatus] = useState<{
+    antigravity: { running: boolean; sessions: number; activeTurns: number };
+    codex: { running: boolean; sessions: number; activeTurns: number };
+  } | null>(null);
   const lang = form.language || 'zh-CN';
 
   const refreshEnginesStatus = async () => {
     setCheckingEngines(true);
     try {
-      const res = await window.teaparty.checkEnginesStatus?.(form);
+      const [res, acp] = await Promise.all([
+        window.teaparty.checkEnginesStatus?.(form),
+        window.teaparty.getAcpStatus?.(),
+      ]);
       if (res) setEngineStatus(res);
+      if (acp) setAcpStatus(acp);
     } finally {
       setCheckingEngines(false);
     }
@@ -1283,6 +1394,85 @@ export function SettingsModal({
                     {engineActionMsg}
                   </div>
                 )}
+
+                {/* 0. 引擎通信协议开关：ACP 常驻会话 vs 传统单次 CLI */}
+                <div className="p-3.5 rounded-2xl bg-gradient-to-br from-cyan-500/10 via-black/25 to-violet-500/10 border border-cyan-400/25 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-bold text-white flex items-center gap-1.5">
+                        <span>⚡ Antigravity / Codex 引擎通信协议</span>
+                      </div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">
+                        ACP 常驻会话支持真正的「逐条可视化审批」、零冷启动与增量上下文省额度；异常时自动无缝回退 CLI
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await window.teaparty.resetAcpSessions?.();
+                        const st = await window.teaparty.getAcpStatus?.();
+                        if (st) setAcpStatus(st);
+                        setEngineActionMsg('已释放全部 ACP / App-Server 常驻进程与会话缓存。');
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/15 text-[11px] text-slate-300 cursor-pointer shrink-0"
+                      title="立即关闭常驻后台进程并清空会话缓存"
+                    >
+                      释放常驻内存
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setForm({ ...form, engineTransportMode: 'acp' })}
+                      className={`p-2.5 rounded-xl border text-left cursor-pointer transition ${
+                        (form.engineTransportMode || 'acp') === 'acp'
+                          ? 'bg-cyan-400/20 border-cyan-400/70 text-white'
+                          : 'bg-black/25 border-white/10 text-slate-400 hover:border-white/25'
+                      }`}
+                    >
+                      <div className="text-xs font-bold">🛡️ ACP 常驻会话（推荐）</div>
+                      <div className="text-[10px] opacity-80 mt-0.5">
+                        Antigravity 用 agy acp · Codex 用 app-server · 单例复用 + 空闲 10 分钟自动休眠
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setForm({ ...form, engineTransportMode: 'cli' })}
+                      className={`p-2.5 rounded-xl border text-left cursor-pointer transition ${
+                        form.engineTransportMode === 'cli'
+                          ? 'bg-amber-400/20 border-amber-400/70 text-white'
+                          : 'bg-black/25 border-white/10 text-slate-400 hover:border-white/25'
+                      }`}
+                    >
+                      <div className="text-xs font-bold">💻 传统单次 CLI（兼容兜底）</div>
+                      <div className="text-[10px] opacity-80 mt-0.5">
+                        每次发言单独运行 agy -p / codex exec，用完即退出、零常驻内存
+                      </div>
+                    </button>
+                  </div>
+
+                  {acpStatus && (form.engineTransportMode || 'acp') === 'acp' && (
+                    <div className="flex flex-wrap items-center gap-3 pt-0.5 text-[10px] text-slate-300">
+                      <span className="flex items-center gap-1.5">
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            acpStatus.antigravity.running ? 'bg-emerald-400' : 'bg-slate-500'
+                          }`}
+                        />
+                        Antigravity ACP：{acpStatus.antigravity.running ? `常驻中（${acpStatus.antigravity.sessions} 会话）` : '已休眠'}
+                      </span>
+                      <span className="flex items-center gap-1.5">
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            acpStatus.codex.running ? 'bg-emerald-400' : 'bg-slate-500'
+                          }`}
+                        />
+                        Codex App-Server：{acpStatus.codex.running ? `常驻中（${acpStatus.codex.sessions} 会话）` : '已休眠'}
+                      </span>
+                    </div>
+                  )}
+                </div>
 
                 {/* 1. Antigravity 官方会员卡片 */}
                 <div className="p-3.5 rounded-2xl bg-black/25 border border-white/10 flex items-center justify-between gap-3">

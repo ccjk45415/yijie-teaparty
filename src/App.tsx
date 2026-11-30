@@ -1480,6 +1480,7 @@ export default function App() {
       {editingAgent && (
         <AgentEditorModal
           existing={editingAgent === 'new' ? null : editingAgent}
+          settings={data.settings}
           bgTheme={data.settings.bgTheme}
           soundEnabled={data.settings.soundEnabled}
           onClose={() => setEditingAgent(null)}

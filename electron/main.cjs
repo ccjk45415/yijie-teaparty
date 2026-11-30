@@ -5,11 +5,25 @@ const os = require('os');
 const { spawn, execFile } = require('child_process');
 const crypto = require('crypto');
 const { DEFAULT_SKILL_DIRS, expandHome, scanLocalSkills, listDshProfiles, mcpManager } = require('./mcp_skills.cjs');
+const { AcpSessionManager } = require('./acp_manager.cjs');
 
 let mainWindow = null;
 const activeChildren = new Set();
 const activeAbortControllers = new Set();
 const pendingApprovals = new Map();
+let acpManager = null;
+
+function getAcpManager() {
+  if (!acpManager) {
+    acpManager = new AcpSessionManager({
+      emitEvent,
+      pendingApprovals,
+      composeContextPrompt,
+      appVersion: app.getVersion(),
+    });
+  }
+  return acpManager;
+}
 
 function getDataFile() {
   const dir = path.join(app.getPath('userData'));
@@ -372,6 +386,11 @@ function emitEvent(payload) {
 }
 
 function cancelAllRunning() {
+  if (acpManager) {
+    try {
+      acpManager.cancelAll();
+    } catch (_) {}
+  }
   for (const child of activeChildren) {
     try {
       child.kill('SIGTERM');
@@ -390,6 +409,12 @@ function cancelAllRunning() {
   pendingApprovals.clear();
 }
 
+app.on('before-quit', () => {
+  cancelAllRunning();
+  if (acpManager) acpManager.shutdownAll();
+  mcpManager.closeAll();
+});
+
 // ==================== 窗口与文件 IPC ====================
 ipcMain.handle('win:minimize', () => mainWindow?.minimize());
 ipcMain.handle('win:toggleMaximize', () => {
@@ -400,6 +425,7 @@ ipcMain.handle('win:toggleMaximize', () => {
 ipcMain.handle('win:isMaximized', () => Boolean(mainWindow?.isMaximized()));
 ipcMain.handle('win:close', () => {
   cancelAllRunning();
+  if (acpManager) acpManager.shutdownAll();
   mcpManager.closeAll();
   app.quit();
 });
@@ -612,6 +638,187 @@ ipcMain.handle('api:fetchModels', async (_ev, { baseUrl, apiKey }) => {
   }
 });
 
+const engineModelsCache = new Map();
+
+ipcMain.handle('engine:fetchModels', async (_ev, { engineType, settings, baseUrl, apiKey, forceRefresh }) => {
+  const cacheKey = `${engineType}:${baseUrl || ''}:${apiKey ? apiKey.slice(-6) : ''}`;
+  const cached = engineModelsCache.get(cacheKey);
+  if (!forceRefresh && cached && Date.now() - cached.ts < 120000) {
+    return cached.result;
+  }
+
+  const saveCache = (result) => {
+    if (result?.ok && result.models?.length) {
+      engineModelsCache.set(cacheKey, { ts: Date.now(), result });
+    }
+    return result;
+  };
+
+  if (engineType === 'antigravity') {
+    const defaultAgy = path.join(os.homedir(), 'AppData', 'Local', 'agy', 'bin', 'agy.exe');
+    const agyExe =
+      settings?.agyPath && fs.existsSync(settings.agyPath)
+        ? settings.agyPath
+        : fs.existsSync(defaultAgy)
+          ? defaultAgy
+          : 'agy';
+    return await new Promise((resolve) => {
+      execFile(agyExe, ['models'], { timeout: 15000, windowsHide: true }, (err, stdout, stderr) => {
+        if (err && !stdout) {
+          return resolve({ ok: false, models: [], error: '未检测到 Antigravity 登录状态，请先在设置中登录' });
+        }
+        const models = [];
+        const seen = new Set();
+        for (const rawLine of String(stdout || '').split(/\r?\n/)) {
+          const line = rawLine.trim();
+          if (!line || /^fetching/i.test(line)) continue;
+          const parts = line.split('\t');
+          const id = (parts[0] || '').trim();
+          const label = (parts[1] || id).trim();
+          if (!id || /\s/.test(id) || seen.has(id)) continue;
+          seen.add(id);
+          models.push({ id, label });
+        }
+        if (models.length) {
+          return resolve(saveCache({ ok: true, models, source: 'Antigravity 官方账号' }));
+        }
+        resolve({
+          ok: false,
+          models: [],
+          error: String(stderr || '').trim() || '未能获取到可用模型，请确认 Antigravity 账号已登录',
+        });
+      });
+    });
+  }
+
+  if (engineType === 'codex') {
+    const codexExe = settings?.codexPath || 'codex';
+    return await new Promise((resolve) => {
+      let settled = false;
+      const finish = (val) => {
+        if (settled) return;
+        settled = true;
+        resolve(val);
+      };
+      let child;
+      try {
+        child = spawn(codexExe, ['app-server'], { shell: process.platform === 'win32', windowsHide: true });
+      } catch (_) {
+        return finish({ ok: false, models: [], error: '未检测到 Codex CLI，请先在设置中安装并登录' });
+      }
+      const timer = setTimeout(() => {
+        try { child.kill(); } catch (_) {}
+        finish({ ok: false, models: [], error: '拉取 Codex 可用模型超时' });
+      }, 10000);
+
+      let buf = '';
+      child.stdout.on('data', (chunk) => {
+        buf += chunk.toString('utf8');
+        const lines = buf.split(/\r?\n/);
+        buf = lines.pop() || '';
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          try {
+            const msg = JSON.parse(line);
+            if (msg.id === 1) {
+              child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'initialized', params: {} }) + '\n');
+              child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'model/list', params: {} }) + '\n');
+            } else if (msg.id === 2) {
+              clearTimeout(timer);
+              try { child.kill(); } catch (_) {}
+              const arr = Array.isArray(msg?.result?.data) ? msg.result.data : [];
+              const models = arr
+                .filter((x) => x && !x.hidden)
+                .map((x) => ({
+                  id: String(x.id || x.model || '').trim(),
+                  label: String(x.displayName || x.id || x.model || '').trim(),
+                  isDefault: Boolean(x.isDefault),
+                }))
+                .filter((x) => x.id);
+              if (models.length) {
+                return finish(saveCache({ ok: true, models, source: 'Codex 官方账号' }));
+              }
+              return finish({ ok: false, models: [], error: '当前 Codex 账号未返回可用模型，请确认已登录' });
+            }
+          } catch (_) {}
+        }
+      });
+      child.on('error', () => {
+        clearTimeout(timer);
+        finish({ ok: false, models: [], error: '未检测到 Codex CLI' });
+      });
+      child.on('close', () => {
+        clearTimeout(timer);
+        finish({ ok: false, models: [], error: 'Codex 进程提前退出，请确认已登录' });
+      });
+      try {
+        child.stdin.write(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'initialize',
+            params: { clientInfo: { name: 'yijie-teaparty', version: app.getVersion() } },
+          }) + '\n'
+        );
+      } catch (_) {
+        clearTimeout(timer);
+        finish({ ok: false, models: [], error: '无法与 Codex 通信' });
+      }
+    });
+  }
+
+  if (engineType === 'claudeCode') {
+    const claudeExe = settings?.claudePath || 'claude';
+    const ver = await checkCmdVersion(claudeExe, ['--version']);
+    if (!ver.installed) {
+      return { ok: false, models: [], error: '未检测到 Claude Code CLI，请先在设置中安装并登录' };
+    }
+    const models = [
+      { id: 'claude-opus-4-6', label: 'Claude Opus 4.6', isDefault: false },
+      { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6', isDefault: true },
+      { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5', isDefault: false },
+      { id: 'opus', label: 'Opus (最新别名)', isDefault: false },
+      { id: 'sonnet', label: 'Sonnet (最新别名)', isDefault: false },
+      { id: 'haiku', label: 'Haiku (最新别名)', isDefault: false },
+    ];
+    return saveCache({ ok: true, models, source: 'Claude Code CLI' });
+  }
+
+  if (engineType === 'dshOpenCode' || engineType === 'customApi') {
+    const key = String(apiKey || '').trim();
+    const base = String(baseUrl || (engineType === 'dshOpenCode' ? 'https://opencode.ai/zen/go/v1' : '')).trim().replace(/\/+$/, '');
+    if (!base) return { ok: false, models: [], error: '请先填写接口地址' };
+    if (!key) return { ok: false, models: [], error: '请先填写 API Key 以同步可用模型' };
+    try {
+      const url = base.endsWith('/models') ? base : `${base}/models`;
+      const resp = await fetch(url, {
+        headers: { Authorization: `Bearer ${key}`, Accept: 'application/json' },
+      });
+      if (!resp.ok) return { ok: false, models: [], error: `HTTP ${resp.status}` };
+      const data = await resp.json();
+      const arr = Array.isArray(data?.data) ? data.data : Array.isArray(data) ? data : [];
+      const models = arr
+        .map((x) => {
+          const id = typeof x === 'string' ? x : x?.id;
+          return id ? { id: String(id), label: String(x?.name || id) } : null;
+        })
+        .filter(Boolean);
+      if (models.length) {
+        return saveCache({
+          ok: true,
+          models,
+          source: engineType === 'dshOpenCode' ? 'OpenCode GO 账号' : 'API /models',
+        });
+      }
+      return { ok: false, models: [], error: '接口未返回模型列表' };
+    } catch (e) {
+      return { ok: false, models: [], error: String(e?.message || e) };
+    }
+  }
+
+  return { ok: false, models: [], error: '' };
+});
+
 ipcMain.handle('app:getVersion', () => app.getVersion());
 
 function compareSemver(a, b) {
@@ -680,6 +887,16 @@ ipcMain.handle('dsh:listProfiles', () => {
 
 ipcMain.handle('agent:getQuota', async (_ev, { agent, settings }) => {
   return await computeQuotaSnapshot(agent, settings);
+});
+
+ipcMain.handle('acp:status', () => {
+  return getAcpManager().getStatus();
+});
+
+ipcMain.handle('acp:reset', () => {
+  if (acpManager) acpManager.shutdownAll();
+  acpManager = null;
+  return { ok: true };
 });
 
 // ==================== 官方账号一键检测 / 安装 / 登录 IPC ====================
@@ -1415,10 +1632,49 @@ ipcMain.handle('agent:runTurn', async (_ev, payload) => {
 
   try {
     let out = '';
+    const useAcp = (settings?.engineTransportMode || 'acp') === 'acp';
     if (engine === 'antigravity') {
-      out = await runAntigravityCli(turnId, agent, group, groupMembers, effectiveHistory, effectiveDirective, settings);
+      if (useAcp) {
+        const res = await getAcpManager().runAntigravityAcp({
+          turnId,
+          agent,
+          group,
+          groupMembers,
+          history: effectiveHistory,
+          extraDirective: effectiveDirective,
+          settings,
+          goldfishReview: Boolean(goldfishReview),
+        });
+        if (!res.fallback) {
+          out = res.text || '';
+        } else {
+          emitEvent({ turnId, type: 'status', text: 'ACP 通道不可用，已自动切换至传统 CLI 继续执行...' });
+          out = await runAntigravityCli(turnId, agent, group, groupMembers, effectiveHistory, effectiveDirective, settings);
+        }
+      } else {
+        out = await runAntigravityCli(turnId, agent, group, groupMembers, effectiveHistory, effectiveDirective, settings);
+      }
     } else if (engine === 'codex') {
-      out = await runCodexCli(turnId, agent, group, groupMembers, effectiveHistory, effectiveDirective, settings);
+      if (useAcp) {
+        const res = await getAcpManager().runCodexAppServer({
+          turnId,
+          agent,
+          group,
+          groupMembers,
+          history: effectiveHistory,
+          extraDirective: effectiveDirective,
+          settings,
+          goldfishReview: Boolean(goldfishReview),
+        });
+        if (!res.fallback) {
+          out = res.text || '';
+        } else {
+          emitEvent({ turnId, type: 'status', text: 'Codex 常驻通道不可用，已自动切换至传统 CLI 继续执行...' });
+          out = await runCodexCli(turnId, agent, group, groupMembers, effectiveHistory, effectiveDirective, settings);
+        }
+      } else {
+        out = await runCodexCli(turnId, agent, group, groupMembers, effectiveHistory, effectiveDirective, settings);
+      }
     } else if (engine === 'claudeCode') {
       out = await runClaudeCodeCli(turnId, agent, group, groupMembers, effectiveHistory, effectiveDirective, settings);
     } else if (engine === 'dshOpenCode' || engine === 'customApi') {

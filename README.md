@@ -2,7 +2,7 @@
 
 > 液态玻璃 × 赛博科技感的多智能体桌面协作客户端（Electron + React + TypeScript + Tailwind CSS）
 
-[![Version](https://img.shields.io/badge/version-v2.4.0-00f0ff?style=flat-square)](https://github.com/ccjk45415/yijie-teaparty/releases/latest)
+[![Version](https://img.shields.io/badge/version-v2.4.1-00f0ff?style=flat-square)](https://github.com/ccjk45415/yijie-teaparty/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-a855f7?style=flat-square)](https://github.com/ccjk45415/yijie-teaparty/releases/latest)
 [![License](https://img.shields.io/badge/license-MIT-10f5a0?style=flat-square)](./LICENSE)
 
@@ -21,7 +21,8 @@
   - **OpenCode GO**：默认接口 `https://opencode.ai/zen/go/v1`，自动注入 `x-opencode-session` 路由头、支持多模态看图与免 Key 实时联网搜索。
   - **DeepSeek Harness (`dsh headless`) 桥接**：自动识别本机 `~/.dsh/profiles`，支持指定 Profile 与 `--patch` 补丁层，把你在 DSH 里装满插件的智能体直接拉进群聊协作。
   - **自定义 OpenAI 兼容 API**：支持自由填写任意 Base URL、API Key、模型名，并可一键拉取在线 `/models` 模型列表。
-  - **一键检测 / 安装 / 登录**：在设置「账号与引擎」中可直接检测本机 CLI 环境、一键安装并拉起官方登录。
+  - **一键检测 / 安装 / 登录 & 账号实时可用模型同步（v2.4.1）**：在设置「账号与引擎」中可直接检测本机 CLI 环境、一键安装并拉起官方登录；编辑智能体档案时自动同步当前已登录账号**真实有权限使用的全部模型**（Antigravity `agy models` / Codex `model/list` / OpenCode GO `/models`）。
+  - **ACP 常驻会话协议 & 逐条可视化审批（v2.4.1）**：Antigravity 原生支持 `agy acp`、Codex 原生支持 `codex app-server` 常驻双向会话——支持真正的逐条工具审批弹窗、零冷启动、群聊增量上下文省额度，并内置全局单例复用、空闲 10 分钟自动休眠释放内存、会话指纹防串戏及异常无缝降级 CLI（设置中可随时切换回传统单次 CLI）。
 - **AI 个人资料卡 & 官方实时订阅额度监控（v2.4.0）**：
   - 右键顶部 AI 胶囊或点击聊天区 AI 头像，随时查看个人资料、快捷 `@提及`、编辑档案或设为队长；
   - 直连官方实时额度通道，精准显示 **Antigravity**（5 小时 / 每周）、**Codex**（5 小时 / 每周）、**OpenCode GO**（5 小时 / 每周 / 每月）的真实剩余百分比与刷新倒计时，以及 **Claude Code** 用量入口。

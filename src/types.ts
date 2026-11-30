@@ -1,6 +1,6 @@
 import type { AppLanguage } from './i18n';
 
-export const APP_VERSION = '2.4.0';
+export const APP_VERSION = '2.4.1';
 export const GITHUB_REPO = 'ccjk45415/yijie-teaparty';
 
 export type AgentEngineType = 'antigravity' | 'codex' | 'claudeCode' | 'dshOpenCode' | 'customApi' | 'dshCli';
@@ -275,6 +275,7 @@ export interface AppSettings {
   orchestrateAutoRework?: boolean;
   orchestrateMaxReworkRounds?: number;
   interjectMode?: 'queue' | 'interrupt';
+  engineTransportMode?: 'acp' | 'cli';
   githubRepo?: string;
   lastUpdateCheckAt?: number;
   mcpServers?: McpServerConfig[];
@@ -358,6 +359,7 @@ export function createSeedState(): AppStateData {
       orchestrateAutoRework: false,
       orchestrateMaxReworkRounds: 3,
       interjectMode: 'queue',
+      engineTransportMode: 'acp',
       githubRepo: GITHUB_REPO,
       mcpServers: [],
       skillDirs: ['~/.dsh/skills', '~/.gemini/config/skills', '~/.yijie_teaparty/skills', '~/.claude/skills'],
@@ -389,6 +391,18 @@ declare global {
       exportMarkdown: (defaultName: string, content: string) => Promise<{ filePath?: string; canceled?: boolean; error?: string }>;
       sendNotification: (title: string, body: string) => Promise<boolean>;
       fetchApiModels: (baseUrl: string, apiKey: string) => Promise<{ models?: string[]; error?: string }>;
+      fetchEngineModels: (payload: {
+        engineType: AgentEngineType;
+        settings?: AppSettings;
+        baseUrl?: string;
+        apiKey?: string;
+        forceRefresh?: boolean;
+      }) => Promise<{
+        ok: boolean;
+        models: { id: string; label?: string; isDefault?: boolean }[];
+        source?: string;
+        error?: string;
+      }>;
       checkUpdate: (repo?: string) => Promise<UpdateCheckResult>;
       getAppVersion: () => Promise<string>;
       syncMcpServers: (servers: McpServerConfig[]) => Promise<McpServerStatus[]>;
@@ -410,6 +424,11 @@ declare global {
         error?: string;
         officialUrl?: string;
       }>;
+      getAcpStatus: () => Promise<{
+        antigravity: { running: boolean; sessions: number; activeTurns: number };
+        codex: { running: boolean; sessions: number; activeTurns: number };
+      }>;
+      resetAcpSessions: () => Promise<{ ok: boolean }>;
       runAgentTurn: (payload: any) => Promise<string>;
       cancelAllAgents: () => Promise<boolean>;
       resolveToolApproval: (id: string, approved: boolean) => Promise<boolean>;
