@@ -1104,8 +1104,8 @@ ipcMain.handle('worktree:checkpointWave', async (_ev, { workspace, label }) => {
   return await worktreeManager.checkpointWorkspaceWave(workspace, label);
 });
 
-ipcMain.handle('worktree:createSnapshot', async (_ev, { workspace, summary }) => {
-  return await worktreeManager.createRollbackSnapshot(workspace, summary || '');
+ipcMain.handle('worktree:createSnapshot', async (_ev, { workspace, summary, opts }) => {
+  return await worktreeManager.createRollbackSnapshot(workspace, summary || '', opts || {});
 });
 
 ipcMain.handle('worktree:listSnapshots', async (_ev, workspace) => {

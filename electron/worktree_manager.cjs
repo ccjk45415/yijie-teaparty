@@ -88,8 +88,11 @@ function saveDagRunState(workspace, state) {
   try {
     if (!workspace || !fs.existsSync(workspace)) return { ok: false, error: '工作区目录不存在' };
     const fp = getDagRunStatePath(workspace);
+    const tmp = fp + '.tmp';
     fs.mkdirSync(path.dirname(fp), { recursive: true });
-    fs.writeFileSync(fp, JSON.stringify({ ...state, updatedAt: new Date().toISOString() }, null, 2), 'utf8');
+    // 原子写入：先写临时文件再 rename，防止写入中途崩溃损坏断点 JSON
+    fs.writeFileSync(tmp, JSON.stringify({ ...state, updatedAt: new Date().toISOString() }, null, 2), 'utf8');
+    fs.renameSync(tmp, fp);
     return { ok: true };
   } catch (e) {
     return { ok: false, error: String(e?.message || e) };
@@ -129,18 +132,29 @@ async function saveSnapshotMetadata(repoRoot, snapshot, opts = {}) {
     const maxKeep = Math.max(2, Number(opts.maxKeep) || 12);
     const history = readSnapshotHistoryRaw(repoRoot).filter((s) => s && s.id !== snapshot.id);
     history.unshift(snapshot);
-    const trimmed = history.slice(0, maxKeep);
-    const evicted = history.slice(maxKeep);
 
-    fs.writeFileSync(histFp, JSON.stringify(trimmed, null, 2), 'utf8');
+    // 锁定保护：pinned=true 的整轮总快照永不被自动淘汰误删
+    const pinnedItems = history.filter((s) => Boolean(s.pinned));
+    const normalItems = history.filter((s) => !s.pinned);
+    const keptNormal = normalItems.slice(0, Math.max(1, maxKeep - pinnedItems.length));
+    const evicted = normalItems.slice(Math.max(1, maxKeep - pinnedItems.length));
+    const trimmed = [...pinnedItems, ...keptNormal].sort((a, b) =>
+      String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+    );
+
+    const histTmp = histFp + '.tmp';
+    fs.writeFileSync(histTmp, JSON.stringify(trimmed, null, 2), 'utf8');
+    fs.renameSync(histTmp, histFp);
 
     if (opts.updateLatest !== false) {
-      fs.writeFileSync(lastFp, JSON.stringify(snapshot, null, 2), 'utf8');
+      const lastTmp = lastFp + '.tmp';
+      fs.writeFileSync(lastTmp, JSON.stringify(snapshot, null, 2), 'utf8');
+      fs.renameSync(lastTmp, lastFp);
     }
 
-    // 同步清理被淘汰旧快照的 Git ref，彻底防止长期开发导致磁盘无限膨胀
+    // 同步清理被淘汰的普通旧快照 Git ref，彻底防止长期开发导致磁盘无限膨胀
     for (const old of evicted) {
-      if (old && old.gitRef && String(old.gitRef).startsWith('refs/yijie/snapshots/')) {
+      if (old && !old.pinned && old.gitRef && String(old.gitRef).startsWith('refs/yijie/snapshots/')) {
         await runGit(repoRoot, ['update-ref', '-d', old.gitRef]);
       }
     }
@@ -274,6 +288,7 @@ async function createRollbackSnapshot(workspace, summary = '', opts = {}) {
     ok: true,
     id: snapId,
     gitRef,
+    pinned: Boolean(opts.pinned),
     repoRoot: info.repoRoot,
     headSha: info.headSha,
     branch: info.branch,

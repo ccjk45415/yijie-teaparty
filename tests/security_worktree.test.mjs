@@ -544,4 +544,81 @@ test('DAG 断点续作: 持久化保存、读取与清理运行状态', () => {
   }
 });
 
+test('锁定快照保护: pinned=true 的整轮总快照绝不被旧快照淘汰误删', async () => {
+  const repo = makeTempGitRepo();
+  try {
+    const pinnedSnap = await worktreeManager.createRollbackSnapshot(repo, '整轮总快照', {
+      pinned: true,
+      maxKeep: 2,
+    });
+    assert.equal(pinnedSnap.ok, true);
+    assert.equal(pinnedSnap.pinned, true);
+
+    // 连续创建 3 个普通波次快照，触发淘汰逻辑
+    await worktreeManager.createRollbackSnapshot(repo, 'wave-1', { maxKeep: 2, updateLatest: false });
+    await worktreeManager.createRollbackSnapshot(repo, 'wave-2', { maxKeep: 2, updateLatest: false });
+    await worktreeManager.createRollbackSnapshot(repo, 'wave-3', { maxKeep: 2, updateLatest: false });
+
+    const refs = git(repo, ['for-each-ref', '--format=%(refname)', 'refs/yijie/snapshots/'])
+      .split(/\r?\n/)
+      .filter(Boolean);
+    assert.equal(refs.includes(pinnedSnap.gitRef), true, 'pinned 总快照的 gitRef 绝不能被淘汰删除');
+
+    const history = await worktreeManager.listRollbackSnapshots(repo);
+    assert.ok(history.some((s) => s.id === pinnedSnap.id), 'pinned 总快照必须保留在历史列表中');
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('单 AI 统一 Worktree: 绝不误提交用户主工作区里的私人未跟踪文件', async () => {
+  const repo = makeTempGitRepo();
+  try {
+    // 用户主工作区放着自己未提交的私人配置文件
+    const privateFile = path.join(repo, 'my_private_draft.env');
+    fs.writeFileSync(privateFile, 'LOCAL_SECRET=12345\n', 'utf8');
+
+    // 单 AI 波次同样走独立 Worktree
+    const wtRes = await worktreeManager.createParallelWorktrees(repo, [{ id: 'ag1', name: '架构师' }]);
+    assert.equal(wtRes.ok, true);
+    fs.writeFileSync(path.join(wtRes.worktrees[0].worktreePath, 'arch.ts'), 'export interface Core {}', 'utf8');
+
+    const mergeRes = await worktreeManager.finalizeAndMergeWorktrees(repo, wtRes.worktrees);
+    assert.equal(mergeRes.ok, true);
+
+    // 验证架构文件已合入主干，而用户私人文件依然保持未跟踪（绝未被提交进 Git 历史）！
+    assert.equal(fs.existsSync(path.join(repo, 'arch.ts')), true);
+    assert.equal(fs.existsSync(privateFile), true);
+    const tracked = git(repo, ['ls-files']);
+    assert.equal(tracked.includes('my_private_draft.env'), false, '私人文件绝不能被提交进 Git 历史');
+    assert.equal(tracked.includes('arch.ts'), true);
+  } finally {
+    fs.rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('DAG 断点原子写盘: 支持 verifying 阶段且无 .tmp 残留文件', () => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'yijie-atomic-dag-'));
+  try {
+    const res = worktreeManager.saveDagRunState(ws, {
+      groupId: 'g1',
+      leaderAgentId: 'leader',
+      phase: 'verifying',
+      completedWaveCount: 2,
+      totalWaves: 2,
+      waves: [
+        [{ dagId: 'T1', dependsOn: [], wave: 1, title: 'A', assigneeAgentId: 'a1', assigneeName: 'A' }],
+        [{ dagId: 'T2', dependsOn: ['T1'], wave: 2, title: 'B', assigneeAgentId: 'a2', assigneeName: 'B' }],
+      ],
+    });
+    assert.equal(res.ok, true);
+    assert.equal(fs.existsSync(path.join(ws, '.yijie', 'active_dag_run.json.tmp')), false);
+    const loaded = worktreeManager.loadDagRunState(ws);
+    assert.equal(loaded.phase, 'verifying');
+    assert.equal(loaded.completedWaveCount, 2);
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true });
+  }
+});
+
 

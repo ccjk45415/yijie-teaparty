@@ -1,6 +1,6 @@
 import type { AppLanguage } from './i18n';
 
-export const APP_VERSION = '2.9.0';
+export const APP_VERSION = '2.9.1';
 export const GITHUB_REPO = 'ccjk45415/yijie-teaparty';
 
 export type AgentEngineType = 'antigravity' | 'codex' | 'claudeCode' | 'dshOpenCode' | 'customApi' | 'dshCli';
@@ -517,11 +517,13 @@ declare global {
       }>;
       createRollbackSnapshot: (
         workspace: string,
-        summary?: string
+        summary?: string,
+        opts?: { pinned?: boolean; updateLatest?: boolean; maxKeep?: number }
       ) => Promise<{
         ok: boolean;
         id?: string;
         gitRef?: string;
+        pinned?: boolean;
         repoRoot?: string;
         headSha?: string;
         branch?: string;
@@ -533,6 +535,7 @@ declare global {
       loadDagRunState: (workspace: string) => Promise<{
         groupId: string;
         leaderAgentId: string;
+        phase?: 'waves' | 'verifying';
         completedWaveCount: number;
         totalWaves: number;
         waves: {

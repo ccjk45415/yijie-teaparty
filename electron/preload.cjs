@@ -55,8 +55,8 @@ contextBridge.exposeInMainWorld('teaparty', {
   preserveOrCleanupWorktrees: (workspace, worktrees) =>
     ipcRenderer.invoke('worktree:preserveOrCleanup', { workspace, worktrees }),
   checkpointWorkspaceWave: (workspace, label) => ipcRenderer.invoke('worktree:checkpointWave', { workspace, label }),
-  createRollbackSnapshot: (workspace, summary) =>
-    ipcRenderer.invoke('worktree:createSnapshot', { workspace, summary }),
+  createRollbackSnapshot: (workspace, summary, opts) =>
+    ipcRenderer.invoke('worktree:createSnapshot', { workspace, summary, opts }),
   listRollbackSnapshots: (workspace) => ipcRenderer.invoke('worktree:listSnapshots', workspace),
   saveDagRunState: (workspace, state) => ipcRenderer.invoke('dag:saveRunState', { workspace, state }),
   loadDagRunState: (workspace) => ipcRenderer.invoke('dag:loadRunState', workspace),

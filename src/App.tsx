@@ -81,6 +81,7 @@ export default function App() {
   const [resumableDag, setResumableDag] = useState<{
     groupId: string;
     workspacePath: string;
+    phase?: 'waves' | 'verifying';
     completedWaveCount: number;
     totalWaves: number;
     waves: {
@@ -91,6 +92,7 @@ export default function App() {
       assigneeAgentId: string;
       assigneeName: string;
     }[][];
+    runLevelSnapshot?: any;
     updatedAt?: string;
   } | null>(null);
   const [showCloseChoice, setShowCloseChoice] = useState(false);
@@ -335,13 +337,15 @@ export default function App() {
         .loadDagRunState(ws)
         .then((dagState) => {
           if (!alive) return;
-          if (dagState && dagState.completedWaveCount < dagState.totalWaves) {
+          if (dagState && (dagState.completedWaveCount < dagState.totalWaves || dagState.phase === 'verifying')) {
             setResumableDag({
               groupId: gId,
               workspacePath: ws,
+              phase: dagState.phase || 'waves',
               completedWaveCount: dagState.completedWaveCount,
               totalWaves: dagState.totalWaves,
               waves: dagState.waves,
+              runLevelSnapshot: dagState.runLevelSnapshot,
               updatedAt: dagState.updatedAt,
             });
           } else {
@@ -616,7 +620,8 @@ export default function App() {
     group: ChatGroup,
     members: AgentProfile[],
     replyTo?: ChatMessage | null,
-    snippet?: string | null
+    snippet?: string | null,
+    resumeDagState?: any
   ) => {
     // 长对话快到极限时自动压缩记忆（超过 36 条或累计超过 32,000 字）
     const curMsgs = dataRef.current?.messagesByGroup[group.id] || [];
@@ -777,34 +782,37 @@ export default function App() {
           return dag;
         };
 
-        let leaderReply = await invokeSingleAgent(
-          leader,
-          group,
-          `你是本群【主控队长】。\n` +
-            `【你自己的实时配置】\n${leaderSelfInfo}\n` +
-            `【可调度的队友实时战力与官方额度档案】\n${roster || '（当前群内无其他队友）'}\n\n` +
-            `【智能按需分工、DAG 依赖调度与额度感知规则（务必严格遵守）】\n` +
-            `1. 评估任务难度，切忌杀鸡用牛刀：\n` +
-            `   - 极简问题（日常提问、简单概念、几行小改动）：你自己直接回答或解决即可，**不要输出任何 [TASK:...]**，不要打扰队友。\n` +
-            `   - 中等单一任务（单个独立模块/排查/脚本）：只需派给最匹配的 **1 位** 队友，不要无意义地派给所有人。\n` +
-            `   - 复杂多模块大任务：拆分成清晰子任务，**彼此独立的任务并行，有先后依赖的用 DAG 依赖声明**（例如先定架构/接口规范，再并行开发多模块，最后集成测试）。\n` +
-            `2. 按「当前真实模型实力 + 思考强度 + 实时剩余额度」动态派活（而非仅看名字）：\n` +
-            `   - 把最困难的架构、核心算法、复杂排错交给当前配置了更强高阶模型（且思考强度更高）的成员；\n` +
-            `   - **额度保护优先**：若某高阶模型标有「⚠️低额度保护」（剩余 ≤ 15%），请将其宝贵额度留给最核心的疑难问题，常规编码、文档、辅助脚本、轻量审查优先派给额度充裕的队友！\n` +
-            `3. 任务派发格式（每行一条）：\n` +
-            `   - 独立并行任务：[TASK:@队友名] 具体清晰的子任务要求\n` +
-            `   - 有先后依赖的分阶段 DAG 任务：[TASK:T1 @架构师] 制定接口规范，下一行 [TASK:T2 after:T1 @队友A] 开发核心模块，[TASK:T3 after:T1 @队友B] 开发界面，[TASK:T4 after:T2,T3 @队友C] 集成与联调验收\n` +
-            `   （系统会自动按拓扑波次调度：同一波次内不同队友真正并发执行并自动合并回主分支，下一波基于最新主分支继续开发！）`
-        );
+        let leaderReply = '';
+        if (!resumeDagState) {
+          leaderReply = await invokeSingleAgent(
+            leader,
+            group,
+            `你是本群【主控队长】。\n` +
+              `【你自己的实时配置】\n${leaderSelfInfo}\n` +
+              `【可调度的队友实时战力与官方额度档案】\n${roster || '（当前群内无其他队友）'}\n\n` +
+              `【智能按需分工、DAG 依赖调度与额度感知规则（务必严格遵守）】\n` +
+              `1. 评估任务难度，切忌杀鸡用牛刀：\n` +
+              `   - 极简问题（日常提问、简单概念、几行小改动）：你自己直接回答或解决即可，**不要输出任何 [TASK:...]**，不要打扰队友。\n` +
+              `   - 中等单一任务（单个独立模块/排查/脚本）：只需派给最匹配的 **1 位** 队友，不要无意义地派给所有人。\n` +
+              `   - 复杂多模块大任务：拆分成清晰子任务，**彼此独立的任务并行，有先后依赖的用 DAG 依赖声明**（例如先定架构/接口规范，再并行开发多模块，最后集成测试）。\n` +
+              `2. 按「当前真实模型实力 + 思考强度 + 实时剩余额度」动态派活（而非仅看名字）：\n` +
+              `   - 把最困难的架构、核心算法、复杂排错交给当前配置了更强高阶模型（且思考强度更高）的成员；\n` +
+              `   - **额度保护优先**：若某高阶模型标有「⚠️低额度保护」（剩余 ≤ 15%），请将其宝贵额度留给最核心的疑难问题，常规编码、文档、辅助脚本、轻量审查优先派给额度充裕的队友！\n` +
+              `3. 任务派发格式（每行一条）：\n` +
+              `   - 独立并行任务：[TASK:@队友名] 具体清晰的子任务要求\n` +
+              `   - 有先后依赖的分阶段 DAG 任务：[TASK:T1 @架构师] 制定接口规范，下一行 [TASK:T2 after:T1 @队友A] 开发核心模块，[TASK:T3 after:T1 @队友B] 开发界面，[TASK:T4 after:T2,T3 @队友C] 集成与联调验收\n` +
+              `   （系统会自动按拓扑波次调度：同一波次内不同队友真正并发执行并自动合并回主分支，下一波基于最新主分支继续开发！）`
+          );
+        }
 
-        // 整轮多波次主控任务开始前，先创建「整轮总事务回滚点」（带 Git ref 防 GC），
-        // 确保无论后续跑几个波次，顶部「一键回滚」都能一键撤销整轮开发而不被中间波次覆盖！
-        let runLevelSnapshot: any = null;
-        if (group.workspacePath && window.teaparty.createRollbackSnapshot) {
+        // 整轮多波次主控任务开始前，先创建锁定保护的「整轮总事务回滚点」（pinned: true 永不被淘汰误删）
+        let runLevelSnapshot: any = resumeDagState?.runLevelSnapshot || null;
+        if (!runLevelSnapshot && group.workspacePath && window.teaparty.createRollbackSnapshot) {
           try {
             const snap = await window.teaparty.createRollbackSnapshot(
               group.workspacePath,
-              `主控分工整轮任务前总快照（${new Date().toLocaleTimeString()}）`
+              `主控分工整轮任务前总快照（${new Date().toLocaleTimeString()}）`,
+              { pinned: true }
             );
             if (snap?.ok && snap.headSha) {
               runLevelSnapshot = snap;
@@ -841,73 +849,133 @@ export default function App() {
           );
         };
 
-        const pickFailoverTeammate = (failedAg: AgentProfile) => {
-          const candidates = teammates.filter((t) => t.id !== failedAg.id);
-          if (!candidates.length) return null;
-          // 优先选择不同引擎且未被标记低额度保护的队友
-          const healthyDiffEngine = candidates.find(
+        const pickFailoverTeammate = (failedAg: AgentProfile, busyIds: Set<string>) => {
+          const idleCandidates = teammates.filter((t) => t.id !== failedAg.id && !busyIds.has(t.id));
+          const pool = idleCandidates.length ? idleCandidates : teammates.filter((t) => t.id !== failedAg.id);
+          if (!pool.length) return null;
+          // 优先选择本波空闲、不同引擎且未被标记低额度保护的队友
+          const healthyDiffEngine = pool.find(
             (c) => c.engineType !== failedAg.engineType && !(quotaMap.get(c.id) || '').includes('低额度保护')
           );
           if (healthyDiffEngine) return healthyDiffEngine;
-          const healthyAny = candidates.find((c) => !(quotaMap.get(c.id) || '').includes('低额度保护'));
-          return healthyAny || candidates[0];
+          const healthyAny = pool.find((c) => !(quotaMap.get(c.id) || '').includes('低额度保护'));
+          return healthyAny || pool[0];
         };
 
+        let pendingResume = resumeDagState || null;
         let reworkRound = 0;
         while (!cancelledRef.current && teammates.length) {
-          let dag = parseAssigned(leaderReply);
-          if (!dag.waves.length) break;
+          let dag: ReturnType<typeof parseAssigned>;
+          let startWaveIdx = 0;
 
-          // DAG 非法依赖或循环依赖校验：先自动让队长重新规划一次；若二次校验仍失败则硬阻断中止！
-          if ((dag.invalidDependencies.length > 0 || dag.hasCycle) && !cancelledRef.current) {
-            const issueLines: string[] = [];
-            if (dag.invalidDependencies.length > 0) {
-              issueLines.push(
-                ...dag.invalidDependencies.map(
-                  (d) =>
-                    d.reason === 'self'
-                      ? `- 任务 ${d.taskId} 不能依赖自身 (${d.dep})`
-                      : `- 任务 ${d.taskId} 引用了不存在的前置任务编号 ${d.dep}`
-                )
-              );
-            }
-            if (dag.hasCycle) {
-              issueLines.push('- 任务依赖关系存在循环依赖（环路）');
-            }
+          if (pendingResume && Array.isArray(pendingResume.waves) && pendingResume.waves.length) {
+            // 真正的程序级断点恢复：直接还原剩余波次与任务状态，完全跳过队长重新规划！
+            const restoredWaves: AssignedTask[][] = pendingResume.waves.map((w: any[], wIdx: number) =>
+              w
+                .map((raw: any) => {
+                  const ag =
+                    teammates.find((t) => t.id === raw.assigneeAgentId) ||
+                    teammates.find((t) => t.name === raw.assigneeName) ||
+                    teammates[0];
+                  if (!ag) return null;
+                  const tid = crypto.randomUUID();
+                  const alreadyDone = wIdx < (pendingResume.completedWaveCount || 0);
+                  upsertTask(group.id, {
+                    id: tid,
+                    dagId: raw.dagId,
+                    dependsOn: raw.dependsOn || [],
+                    wave: raw.wave || wIdx + 1,
+                    title: raw.title,
+                    assigneeAgentId: ag.id,
+                    assigneeName: ag.name,
+                    status: alreadyDone ? 'done' : 'todo',
+                  });
+                  return {
+                    ag,
+                    taskId: tid,
+                    dagId: raw.dagId,
+                    dependsOn: raw.dependsOn || [],
+                    wave: raw.wave || wIdx + 1,
+                    title: raw.title,
+                  };
+                })
+                .filter(Boolean) as AssignedTask[]
+            );
+            startWaveIdx = Math.max(0, Math.min(restoredWaves.length, Number(pendingResume.completedWaveCount) || 0));
+            dag = {
+              waves: restoredWaves as any,
+              hasDependencies: restoredWaves.length > 1,
+              hasCycle: false,
+              invalidDependencies: [],
+            };
             appendMessage(group.id, {
               id: crypto.randomUUID(),
               groupId: group.id,
               senderType: 'system',
               senderId: 'system',
               senderName: '茶话会中枢',
-              content: `⚠️ 检测到 DAG 任务依赖异常，正在要求队长重新规划：\n${issueLines.join('\n')}`,
+              content:
+                startWaveIdx >= restoredWaves.length
+                  ? `🔁 程序级断点恢复：全部 ${restoredWaves.length} 波次已开发完成，直接恢复「自动验收与交付」阶段…`
+                  : `🔁 程序级断点恢复：跳过已完成的前 ${startWaveIdx} 波，直接从第 ${startWaveIdx + 1}/${restoredWaves.length} 波继续执行（未重复消耗队长规划）…`,
               timestamp: new Date().toISOString(),
             });
-            const replanReply = await invokeSingleAgent(
-              leader,
-              group,
-              `你刚才输出的任务依赖图存在以下错误，系统已拒绝按错误依赖直接执行：\n${issueLines.join('\n')}\n请立即修正任务编号与 after: 依赖关系，重新输出完整、无环且引用有效的 [TASK:...] 清单（可选队友：\n${roster}）。`
-            );
-            if (cancelledRef.current) break;
-            const replanned = parseAssigned(replanReply);
-            if (!replanned.waves.length || replanned.invalidDependencies.length > 0 || replanned.hasCycle) {
+            pendingResume = null;
+          } else {
+            dag = parseAssigned(leaderReply);
+            if (!dag.waves.length) break;
+
+            // DAG 非法依赖或循环依赖校验：先自动让队长重新规划一次；若二次校验仍失败则硬阻断中止！
+            if ((dag.invalidDependencies.length > 0 || dag.hasCycle) && !cancelledRef.current) {
+              const issueLines: string[] = [];
+              if (dag.invalidDependencies.length > 0) {
+                issueLines.push(
+                  ...dag.invalidDependencies.map(
+                    (d) =>
+                      d.reason === 'self'
+                        ? `- 任务 ${d.taskId} 不能依赖自身 (${d.dep})`
+                        : `- 任务 ${d.taskId} 引用了不存在的前置任务编号 ${d.dep}`
+                  )
+                );
+              }
+              if (dag.hasCycle) {
+                issueLines.push('- 任务依赖关系存在循环依赖（环路）');
+              }
               appendMessage(group.id, {
                 id: crypto.randomUUID(),
                 groupId: group.id,
                 senderType: 'system',
                 senderId: 'system',
                 senderName: '茶话会中枢',
-                content: `🚫 DAG 二次校验未通过（重排后仍存在非法依赖、循环依赖或空任务清单），程序已中止执行以防按错误依赖跑偏，请人工调整需求或指定步骤。`,
+                content: `⚠️ 检测到 DAG 任务依赖异常，正在要求队长重新规划：\n${issueLines.join('\n')}`,
                 timestamp: new Date().toISOString(),
               });
-              break;
+              const replanReply = await invokeSingleAgent(
+                leader,
+                group,
+                `你刚才输出的任务依赖图存在以下错误，系统已拒绝按错误依赖直接执行：\n${issueLines.join('\n')}\n请立即修正任务编号与 after: 依赖关系，重新输出完整、无环且引用有效的 [TASK:...] 清单（可选队友：\n${roster}）。`
+              );
+              if (cancelledRef.current) break;
+              const replanned = parseAssigned(replanReply);
+              if (!replanned.waves.length || replanned.invalidDependencies.length > 0 || replanned.hasCycle) {
+                appendMessage(group.id, {
+                  id: crypto.randomUUID(),
+                  groupId: group.id,
+                  senderType: 'system',
+                  senderId: 'system',
+                  senderName: '茶话会中枢',
+                  content: `🚫 DAG 二次校验未通过（重排后仍存在非法依赖、循环依赖或空任务清单），程序已中止执行以防按错误依赖跑偏，请人工调整需求或指定步骤。`,
+                  timestamp: new Date().toISOString(),
+                });
+                break;
+              }
+              dag = replanned;
+              leaderReply = replanReply;
             }
-            dag = replanned;
-            leaderReply = replanReply;
           }
 
-          // 持久化本轮 DAG 断点进度，支持崩溃或重启后从中断波次一键续作
-          const persistDagProgress = async (completedCount: number) => {
+          // 持久化本轮 DAG 断点进度（原子写盘，涵盖 waves 与 verifying 阶段）
+          const persistDagProgress = async (completedCount: number, phase: 'waves' | 'verifying' = 'waves') => {
             if (!group.workspacePath || !window.teaparty.saveDagRunState) return;
             const serializedWaves = dag.waves.map((w) =>
               w.map((it) => ({
@@ -923,25 +991,26 @@ export default function App() {
               .saveDagRunState(group.workspacePath, {
                 groupId: group.id,
                 leaderAgentId: leader.id,
+                phase,
                 completedWaveCount: completedCount,
                 totalWaves: dag.waves.length,
                 waves: serializedWaves,
                 runLevelSnapshot,
               })
               .catch(() => {});
-            if (completedCount < dag.waves.length) {
-              setResumableDag({
-                groupId: group.id,
-                workspacePath: group.workspacePath,
-                completedWaveCount: completedCount,
-                totalWaves: dag.waves.length,
-                waves: serializedWaves,
-                updatedAt: new Date().toISOString(),
-              });
-            }
+            setResumableDag({
+              groupId: group.id,
+              workspacePath: group.workspacePath,
+              phase,
+              completedWaveCount: completedCount,
+              totalWaves: dag.waves.length,
+              waves: serializedWaves,
+              runLevelSnapshot,
+              updatedAt: new Date().toISOString(),
+            });
           };
-          if (dag.waves.length > 1) {
-            await persistDagProgress(0);
+          if (startWaveIdx === 0 && (dag.waves.length > 1 || Boolean(group.workspacePath))) {
+            await persistDagProgress(0, 'waves');
           }
 
           if (dag.waves.length > 1 || dag.hasDependencies) {
@@ -969,7 +1038,7 @@ export default function App() {
           let waveAborted = false;
           let waveTaskFailed = false;
 
-          for (let waveIdx = 0; waveIdx < dag.waves.length; waveIdx++) {
+          for (let waveIdx = startWaveIdx; waveIdx < dag.waves.length; waveIdx++) {
             if (cancelledRef.current) break;
             const waveItems = dag.waves[waveIdx];
             const waveLabel = dag.waves.length > 1 ? `第 ${waveIdx + 1}/${dag.waves.length} 波` : '';
@@ -994,14 +1063,15 @@ export default function App() {
               if (!byAgent.has(item.ag.id)) byAgent.set(item.ag.id, []);
               byAgent.get(item.ag.id)!.push(item);
             }
+            const busyAgentIdsInWave = new Set<string>(byAgent.keys());
 
-            // Git Worktree 并发隔离：本波 ≥2 位队友并行且绑定 Git 工作区时分配独立目录；
-            // 若 Worktree 隔离创建失败，强制自动降级为安全串行执行！
+            // 统一 Git Worktree 隔离（单 AI 与多 AI 波次均走独立隔离分支，彻底杜绝误提交用户主工作区私人文件与波次断层）；
+            // 若 Worktree 隔离创建失败，多 AI 自动降级为安全串行执行！
             let activeWorktrees: any[] = [];
             const wtByAgent = new Map<string, any>();
             let fallbackSerial = false;
             const wantWorktree =
-              byAgent.size >= 2 &&
+              byAgent.size >= 1 &&
               Boolean(group.workspacePath) &&
               (data.settings.enableGitWorktreeIsolation ?? true);
             if (wantWorktree) {
@@ -1082,7 +1152,7 @@ export default function App() {
                 }请充分使用技能完成并在群里汇报成果和文件路径。`;
                 try {
                   replyText = await invokeSingleAgent(item.ag, targetGroup, taskPromptText);
-                  if (!cancelledRef.current && (isAgentReplyError(replyText) || isQuotaOrRateLimitError(replyText))) {
+                  if (!cancelledRef.current && isAgentReplyError(replyText)) {
                     taskErrored = true;
                   }
                 } catch (err: any) {
@@ -1090,17 +1160,18 @@ export default function App() {
                   taskErrored = true;
                 }
 
-                // 额度耗尽 / 限流自动故障转移（Auto-Failover）：自动切换备用队友接力完成该子任务
+                // 仅当回复本身确认为错误（而非正常回复里顺口提到 429）且命中限流/额度特征时，触发自动故障转移
                 if (taskErrored && !cancelledRef.current && isQuotaOrRateLimitError(replyText)) {
-                  const backup = pickFailoverTeammate(item.ag);
+                  const backup = pickFailoverTeammate(item.ag, busyAgentIdsInWave);
                   if (backup) {
+                    busyAgentIdsInWave.add(backup.id);
                     appendMessage(group.id, {
                       id: crypto.randomUUID(),
                       groupId: group.id,
                       senderType: 'system',
                       senderId: 'system',
                       senderName: '茶话会中枢',
-                      content: `🔀 检测到 @${item.ag.name} 触发额度/限流异常，已自动故障转移给备用成员 @${backup.name}（${backup.modelName}）接力执行 [${item.dagId}]…`,
+                      content: `🔀 检测到 @${item.ag.name} 触发额度/限流异常，已自动故障转移给本波空闲成员 @${backup.name}（${backup.modelName}）接力执行 [${item.dagId}]…`,
                       timestamp: new Date().toISOString(),
                     });
                     finalAssignee = backup;
@@ -1120,7 +1191,7 @@ export default function App() {
                         targetGroup,
                         `【额度故障转移接力】原成员 @${item.ag.name} 触发额度/限流限制，现由你接力完成子任务 [${item.dagId}]：\n${taskPromptText}`
                       );
-                      if (!cancelledRef.current && !isAgentReplyError(failoverReply) && !isQuotaOrRateLimitError(failoverReply)) {
+                      if (!cancelledRef.current && !isAgentReplyError(failoverReply)) {
                         taskErrored = false;
                       }
                     } catch (_) {
@@ -1325,17 +1396,12 @@ export default function App() {
             }
 
             // 本波全部成功落盘后推进持久化断点进度
-            if (dag.waves.length > 1 && !waveAborted && thisWaveFailedCount === 0) {
-              await persistDagProgress(waveIdx + 1);
+            if (!waveAborted && thisWaveFailedCount === 0) {
+              await persistDagProgress(waveIdx + 1, waveIdx + 1 >= dag.waves.length ? 'verifying' : 'waves');
             }
           }
 
           if (cancelledRef.current) break;
-          // 所有波次执行完毕且无波次中止时，清理断点状态
-          if (!waveAborted && !waveTaskFailed && group.workspacePath && window.teaparty.clearDagRunState) {
-            await window.teaparty.clearDagRunState(group.workspacePath).catch(() => {});
-            setResumableDag((prev) => (prev && prev.groupId === group.id ? null : prev));
-          }
           if (waveAborted && dag.waves.length > 1) {
             appendMessage(group.id, {
               id: crypto.randomUUID(),
@@ -1424,6 +1490,13 @@ export default function App() {
           // 统一门禁原则：无法确认成功（验收失败 / 合并冲突或异常 / 子任务失败），绝不允许宣告交付！
           const hardBlockedByVerify = strictVerifyGate && (verifyFailed || waveAborted || waveTaskFailed);
 
+          const clearCompletedDagState = async () => {
+            if (group.workspacePath && window.teaparty.clearDagRunState) {
+              await window.teaparty.clearDagRunState(group.workspacePath).catch(() => {});
+              setResumableDag((prev) => (prev && prev.groupId === group.id ? null : prev));
+            }
+          };
+
           if (!autoRework) {
             if (hardBlockedByVerify) {
               const reasons = [
@@ -1442,11 +1515,16 @@ export default function App() {
                 content: `🚫 严格门禁已拦截交付（原因：${reasons}）。请修复报错、开启自动返工，或点击顶部「一键回滚」撤销整轮修改。`,
                 timestamp: new Date().toISOString(),
               });
+            } else {
+              await clearCompletedDagState();
             }
             break;
           }
 
-          if (!hasExplicitTasks && !saysRework && !hardBlockedByVerify) break;
+          if (!hasExplicitTasks && !saysRework && !hardBlockedByVerify) {
+            await clearCompletedDagState();
+            break;
+          }
 
           reworkRound++;
           if (!unlimitedRework && reworkRound > maxRework) {
@@ -1715,24 +1793,18 @@ export default function App() {
             <div className="no-drag flex items-center gap-1 px-2 py-1 rounded-xl bg-cyan-500/20 border border-cyan-400/50 text-[11px] text-cyan-100 shrink-0">
               <button
                 onClick={() => {
-                  const remainWaves = resumableDag.waves.slice(resumableDag.completedWaveCount);
-                  const taskLines = remainWaves
-                    .flatMap((w) =>
-                      w.map((t) => {
-                        const depPart = t.dependsOn.length ? ` after:${t.dependsOn.join(',')}` : '';
-                        return `[TASK:${t.dagId}${depPart} @${t.assigneeName}] ${t.title}`;
-                      })
-                    )
-                    .join('\n');
-                  handleSend(
-                    `【DAG 断点续作】上次任务已完成前 ${resumableDag.completedWaveCount}/${resumableDag.totalWaves} 波，请直接按以下剩余任务清单继续派发执行（原样保留编号与依赖）：\n${taskLines}`,
-                    []
-                  );
+                  runOrchestration('', activeGroup, activeMembers, null, null, resumableDag);
                 }}
-                title={`上次 DAG 任务已完成 ${resumableDag.completedWaveCount}/${resumableDag.totalWaves} 波，点击从中断波次一键续作`}
+                title={
+                  resumableDag.phase === 'verifying'
+                    ? '上次 DAG 任务全部波次已完工，点击直接恢复「自动验收与交付」阶段'
+                    : `上次 DAG 任务已完成 ${resumableDag.completedWaveCount}/${resumableDag.totalWaves} 波，点击程序级直接从第 ${resumableDag.completedWaveCount + 1} 波续作`
+                }
                 className="hover:text-white font-medium cursor-pointer"
               >
-                🔁 断点续作 ({resumableDag.completedWaveCount}/{resumableDag.totalWaves})
+                {resumableDag.phase === 'verifying'
+                  ? '🔁 恢复验收'
+                  : `🔁 断点续作 (${resumableDag.completedWaveCount}/${resumableDag.totalWaves})`}
               </button>
               <button
                 onClick={async () => {
