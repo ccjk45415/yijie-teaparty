@@ -10,6 +10,7 @@ const { AcpSessionManager } = require('./acp_manager.cjs');
 const worktreeManager = require('./worktree_manager.cjs');
 const securityGuard = require('./security_guard.cjs');
 const { createUsageLedgerService } = require('./usage_ledger.cjs');
+const { createProjectQueue } = require('./project_queue.cjs');
 const usageLedger = createUsageLedgerService(() => app.getPath('userData'));
 
 const authorizedPreviewRoots = new Set();
@@ -107,9 +108,25 @@ function decryptStateFromDisk(data) {
 }
 
 let mainWindow = null;
+let projectQueue;
+function getProjectQueue() {
+  projectQueue ||= createProjectQueue(path.join(app.getPath('userData'), 'project_queue.json'));
+  return projectQueue;
+}
+
+function recoverProjectQueue() {
+  if (!projectQueue) return;
+  cancelAllRunning();
+  try {
+    projectQueue.recover();
+  } catch (error) {
+    console.error('project queue recovery failed:', error);
+  }
+}
 const activeChildren = new Set();
 const activeAbortControllers = new Set();
 const pendingApprovals = new Map();
+const pendingUserQuestions = new Map();
 let acpManager = null;
 
 function getAcpManager() {
@@ -393,6 +410,7 @@ function createWindow() {
       nodeIntegration: false,
       sandbox: true,
       webSecurity: true,
+      backgroundThrottling: false,
     },
   });
 
@@ -401,6 +419,11 @@ function createWindow() {
       shell.openExternal(url);
     }
     return { action: 'deny' };
+  });
+
+  mainWindow.webContents.on('render-process-gone', recoverProjectQueue);
+  mainWindow.webContents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => {
+    if (mainFrame && !inPlace) recoverProjectQueue();
   });
 
   mainWindow.webContents.on('will-navigate', (ev, url) => {
@@ -454,6 +477,14 @@ function createWindow() {
     mainWindow = null;
   });
 }
+
+if (!app.requestSingleInstanceLock()) app.quit();
+app.on('second-instance', () => {
+  if (!mainWindow) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+});
 
 app.whenReady().then(() => {
   protocol.handle('teaparty-local', (req) => {
@@ -519,6 +550,12 @@ function cancelAllRunning() {
     resolve(false);
   }
   pendingApprovals.clear();
+  for (const [, resolve] of pendingUserQuestions) {
+    try {
+      resolve({ cancelled: true, answer: '' });
+    } catch (_) {}
+  }
+  pendingUserQuestions.clear();
 }
 
 app.on('before-quit', () => {
@@ -587,6 +624,16 @@ ipcMain.handle('state:save', async (_ev, data) => {
   }
 });
 
+ipcMain.handle('queue:workspace', (_event, workspace) => worktreeManager.resolveProjectWorkspace(workspace));
+ipcMain.handle('queue:update', async (_event, action, input) => {
+  if (action === 'create') {
+    const workspace = await worktreeManager.resolveProjectWorkspace(input?.workspace);
+    if (!workspace) throw new Error('工作区目录不存在');
+    input = { ...input, workspace: workspace.directory };
+  }
+  return getProjectQueue().update(action, input);
+});
+
 ipcMain.handle('dialog:pickDirectory', async () => {
   const res = await dialog.showOpenDialog(mainWindow, {
     properties: ['openDirectory'],
@@ -631,45 +678,59 @@ ipcMain.handle('clipboard:grabImage', async () => {
   return [];
 });
 
+function normalizeLocalTargetPath(target) {
+  let clean = String(target || '').trim();
+  if (/^file:\/\//i.test(clean)) {
+    clean = clean.replace(/^file:\/\/(?:localhost)?/i, '');
+  }
+  try {
+    clean = decodeURIComponent(clean);
+  } catch (_) {}
+  clean = clean.replace(/#[^#]*$/, '').replace(/(?<=[\\/][^\\/:]+):\d+(?::\d+)?$/, '');
+  if (process.platform === 'win32') {
+    clean = clean.replace(/^\/+([A-Za-z]:)/, '$1').replace(/\//g, '\\');
+  }
+  return clean;
+}
+
 ipcMain.handle('shell:openPath', async (_ev, target) => {
   if (!target) return;
-  let clean = String(target).trim();
-  if (clean.startsWith('http://') || clean.startsWith('https://')) {
-    await shell.openExternal(clean);
+  const raw = String(target).trim();
+  if (raw.startsWith('http://') || raw.startsWith('https://')) {
+    await shell.openExternal(raw);
     return;
   }
-  if (clean.startsWith('file:///')) {
-    try {
-      clean = decodeURIComponent(clean.slice(8)).replace(/\//g, '\\');
-    } catch (_) {
-      clean = clean.slice(8).replace(/\//g, '\\');
-    }
+  const clean = normalizeLocalTargetPath(raw);
+  if (fs.existsSync(clean)) {
+    await shell.openPath(clean);
   }
-  await shell.openPath(clean);
 });
 
 ipcMain.handle('shell:reveal', async (_ev, target) => {
   if (!target) return;
-  let clean = String(target).trim();
-  if (clean.startsWith('file:///')) {
-    try {
-      clean = decodeURIComponent(clean.slice(8)).replace(/\//g, '\\');
-    } catch (_) {
-      clean = clean.slice(8).replace(/\//g, '\\');
-    }
-  }
+  const clean = normalizeLocalTargetPath(target);
   if (fs.existsSync(clean)) {
     shell.showItemInFolder(clean);
-  } else {
-    const parent = path.dirname(clean);
-    if (fs.existsSync(parent)) await shell.openPath(parent);
+    return;
+  }
+  // 文件不存在时逐级向上寻找最近的已存在父目录打开，避免“点击没反应”
+  let cur = path.dirname(clean);
+  for (let i = 0; i < 6; i++) {
+    if (cur && fs.existsSync(cur)) {
+      await shell.openPath(cur);
+      return;
+    }
+    const next = path.dirname(cur);
+    if (!next || next === cur) break;
+    cur = next;
   }
 });
 
 ipcMain.handle('fs:readImageDataUrl', async (_ev, filePath) => {
   try {
-    if (!filePath || !fs.existsSync(filePath)) return null;
-    const ext = path.extname(filePath).toLowerCase();
+    const clean = normalizeLocalTargetPath(filePath);
+    if (!clean || !fs.existsSync(clean)) return null;
+    const ext = path.extname(clean).toLowerCase();
     const mime =
       ext === '.jpg' || ext === '.jpeg'
         ? 'image/jpeg'
@@ -680,7 +741,7 @@ ipcMain.handle('fs:readImageDataUrl', async (_ev, filePath) => {
             : ext === '.svg'
               ? 'image/svg+xml'
               : 'image/png';
-    const b64 = fs.readFileSync(filePath).toString('base64');
+    const b64 = fs.readFileSync(clean).toString('base64');
     return `data:${mime};base64,${b64}`;
   } catch (_) {
     return null;
@@ -690,15 +751,8 @@ ipcMain.handle('fs:readImageDataUrl', async (_ev, filePath) => {
 ipcMain.handle('fs:readTextPreview', async (_ev, filePath) => {
   try {
     if (!filePath) return { error: '路径为空' };
-    let clean = String(filePath).trim();
-    if (clean.startsWith('file:///')) {
-      try {
-        clean = decodeURIComponent(clean.slice(8)).replace(/\//g, '\\');
-      } catch (_) {
-        clean = clean.slice(8).replace(/\//g, '\\');
-      }
-    }
-    if (!fs.existsSync(clean)) return { error: '文件不存在' };
+    const clean = normalizeLocalTargetPath(filePath);
+    if (!fs.existsSync(clean)) return { error: `文件不存在：${clean}` };
     const stat = fs.statSync(clean);
     if (stat.isDirectory()) return { error: '这是一个文件夹，请点击「打开目录」查看' };
     const maxBytes = 512 * 1024;
@@ -1002,6 +1056,15 @@ ipcMain.handle('agent:resolveApproval', (_ev, { id, approved }) => {
   return true;
 });
 
+ipcMain.handle('agent:resolveUserQuestion', (_ev, { id, answer, cancelled }) => {
+  const resolve = pendingUserQuestions.get(id);
+  if (resolve) {
+    pendingUserQuestions.delete(id);
+    resolve({ answer: String(answer || ''), cancelled: Boolean(cancelled) });
+  }
+  return true;
+});
+
 // ==================== MCP / 本地 Skills / DSH Profiles IPC ====================
 ipcMain.handle('mcp:sync', async (_ev, servers) => {
   return await mcpManager.syncServers(Array.isArray(servers) ? servers : []);
@@ -1264,7 +1327,29 @@ function isImagePath(fp) {
 }
 
 function buildOpenAiTools(skills = {}) {
-  const tools = [];
+  const tools = [
+    {
+      type: 'function',
+      function: {
+        name: 'ask_user',
+        description:
+          '当你在执行任务途中遇到需要用户拍板决策、补充缺失信息（如方案二选一、手机断开了请重连、测试账号、是否重启线上服务）时调用此工具。系统会原地暂停并向用户弹出提问卡片，等待用户回答后立刻把答案返回给你继续执行。',
+        parameters: {
+          type: 'object',
+          properties: {
+            question: { type: 'string', description: '向用户提出的具体清晰的问题' },
+            options: {
+              type: 'array',
+              items: { type: 'string' },
+              description: '可选的快捷选项列表（最多 5 个，用户也可自行输入其他回答）',
+            },
+            placeholder: { type: 'string', description: '自由输入框的占位提示文字（可选）' },
+          },
+          required: ['question'],
+        },
+      },
+    },
+  ];
   if (skills.fileSystem !== false) {
     tools.push(
       {
@@ -1286,6 +1371,22 @@ function buildOpenAiTools(skills = {}) {
           parameters: {
             type: 'object',
             properties: { path: { type: 'string', description: '文件路径' } },
+            required: ['path'],
+          },
+        },
+      },
+      {
+        type: 'function',
+        function: {
+          name: 'fs_view_image',
+          description:
+            '以多模态视觉方式直接查看本地图片、ADB 手机游戏截图或桌面截图（支持 PNG/JPG/WEBP/GIF/BMP）。当你截了手机屏幕或需要识别按钮坐标、界面布局与报错画面时，请调用此工具看图。',
+          parameters: {
+            type: 'object',
+            properties: {
+              path: { type: 'string', description: '本地图片路径' },
+              focus: { type: 'string', description: '你想重点观察的画面目标（可选，例如：查找开始按钮坐标）' },
+            },
             required: ['path'],
           },
         },
@@ -1486,6 +1587,8 @@ function isWriteTool(name) {
   return ![
     'fs_list_dir',
     'fs_read_file',
+    'fs_view_image',
+    'ask_user',
     'fs_grep_search',
     'web_search',
     'web_fetch',
@@ -2507,6 +2610,7 @@ async function runOpenAiCompatible(turnId, agent, group, groupMembers, history, 
         })),
       });
 
+      const pendingVisionParts = [];
       for (const call of ordered) {
         let parsed = {};
         try {
@@ -2526,7 +2630,88 @@ async function runOpenAiCompatible(turnId, agent, group, groupMembers, history, 
         emitEvent({ turnId, type: 'tool_start', record: rec });
 
         let output = '';
-        if (needWrite && agent.permissionPolicy === 'readOnly') {
+        if (call.name === 'ask_user') {
+          const questionId = crypto.randomUUID();
+          const qText = String(parsed.question || '需要你的确认与指示').trim();
+          const qOpts = Array.isArray(parsed.options)
+            ? parsed.options.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 5)
+            : [];
+          rec.status = 'running';
+          rec.summary = `等待用户回答：${qText.slice(0, 60)}`;
+          emitEvent({ turnId, type: 'tool_update', record: { ...rec } });
+          emitEvent({
+            turnId,
+            type: 'user_question',
+            question: {
+              id: questionId,
+              agentName: agent.name,
+              question: qText,
+              options: qOpts,
+              placeholder: String(parsed.placeholder || ''),
+            },
+          });
+          const ansObj = await new Promise((res) => pendingUserQuestions.set(questionId, res));
+          if (ansObj?.cancelled) {
+            rec.status = 'rejected';
+            rec.outputText = '用户取消/跳过了本次提问。';
+            emitEvent({ turnId, type: 'tool_update', record: { ...rec } });
+            output = '用户未作答（已跳过本次提问），请自行决定安全保守方案或暂停等待指示。';
+          } else {
+            const ansText = String(ansObj?.answer || '').trim() || '（用户确认继续）';
+            rec.status = 'success';
+            rec.outputText = `用户回答：${ansText}`;
+            emitEvent({ turnId, type: 'tool_update', record: { ...rec } });
+            output = `用户已回答：${ansText}`;
+          }
+        } else if (call.name === 'fs_view_image') {
+          rec.status = 'running';
+          emitEvent({ turnId, type: 'tool_update', record: { ...rec } });
+          try {
+            const rawImgPath = normalizeLocalTargetPath(parsed.path || '');
+            const allowCross = Boolean(settings?.allowCrossWorkspaceAccess);
+            const target = resolveWorkspacePath(rawImgPath, group.workspacePath, { allowCrossWorkspace: allowCross });
+            if (!fs.existsSync(target)) {
+              throw new Error(`图片文件不存在：${target}`);
+            }
+            const stat = fs.statSync(target);
+            if (!stat.isFile()) {
+              throw new Error(`目标不是文件：${target}`);
+            }
+            if (stat.size > 8 * 1024 * 1024) {
+              throw new Error(`图片过大（${(stat.size / 1024 / 1024).toFixed(1)}MB），超过 8MB 限制，请先压缩再查看`);
+            }
+            const ext = path.extname(target).toLowerCase();
+            const mimeMap = {
+              '.png': 'image/png',
+              '.jpg': 'image/jpeg',
+              '.jpeg': 'image/jpeg',
+              '.webp': 'image/webp',
+              '.gif': 'image/gif',
+              '.bmp': 'image/bmp',
+            };
+            const mime = mimeMap[ext];
+            if (!mime) {
+              throw new Error(`不支持的图片格式：${ext || '未知'}`);
+            }
+            const b64 = fs.readFileSync(target).toString('base64');
+            pendingVisionParts.push({
+              type: 'text',
+              text: `[视觉画面注入] 图片路径：${target}${parsed.focus ? `（重点观察：${parsed.focus}）` : ''}`,
+            });
+            pendingVisionParts.push({
+              type: 'image_url',
+              image_url: { url: `data:${mime};base64,${b64}` },
+            });
+            output = `已成功加载图片 ${target}（${Math.round(stat.size / 1024)}KB），画面将在本轮工具结果之后注入你的视觉上下文，请直接观察并分析画面内容。`;
+            rec.status = 'success';
+            rec.outputText = output;
+          } catch (imgErr) {
+            output = `错误：${imgErr?.message || imgErr}`;
+            rec.status = 'error';
+            rec.outputText = output;
+          }
+          emitEvent({ turnId, type: 'tool_update', record: { ...rec } });
+        } else if (needWrite && agent.permissionPolicy === 'readOnly') {
           rec.status = 'rejected';
           rec.outputText = '当前策略为只读观察，已阻止写入/执行操作。';
           emitEvent({ turnId, type: 'tool_update', record: { ...rec } });
@@ -2534,17 +2719,18 @@ async function runOpenAiCompatible(turnId, agent, group, groupMembers, history, 
         } else {
           let allowed = true;
           if (needWrite && agent.permissionPolicy === 'askOnWrite') {
+            const approvalId = crypto.randomUUID();
             emitEvent({
               turnId,
               type: 'approval_request',
               approval: {
-                id: call.id,
+                id: approvalId,
                 agentName: agent.name,
                 summary,
                 argumentsText: call.arguments,
               },
             });
-            allowed = await new Promise((res) => pendingApprovals.set(call.id, res));
+            allowed = await new Promise((res) => pendingApprovals.set(approvalId, res));
           }
           if (!allowed) {
             rec.status = 'rejected';
@@ -2561,6 +2747,18 @@ async function runOpenAiCompatible(turnId, agent, group, groupMembers, history, 
           }
         }
         messages.push({ role: 'tool', tool_call_id: call.id, content: output });
+      }
+      if (pendingVisionParts.length > 0) {
+        messages.push({
+          role: 'user',
+          content: [
+            {
+              type: 'text',
+              text: '以下是你刚才通过 fs_view_image 工具请求的本地/手机截图画面，请直接运用你的多模态视觉能力观察并继续完成任务：',
+            },
+            ...pendingVisionParts,
+          ],
+        });
       }
     }
     return fullText;

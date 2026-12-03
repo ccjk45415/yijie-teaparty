@@ -182,6 +182,11 @@ export const I18N: Record<AppLanguage, Record<string, string>> = {
     usageTokensIn: '输入 Token',
     usageTokensOut: '输出 Token',
     usageTimesUnit: '次',
+    askUserTitle: '{agent} 向你提问并等待确认',
+    askUserSub: '回答后该 AI 将在原地无缝继续当前任务',
+    askUserQuickPick: '快捷选项（点击直接提交）：',
+    askUserInputPlaceholder: '输入你的回答或指示，按 Enter 提交...',
+    askUserSkip: '跳过本次提问',
   },
   'ja-JP': {
     appName: '異界お茶会',
@@ -364,6 +369,11 @@ export const I18N: Record<AppLanguage, Record<string, string>> = {
     usageTokensIn: '入力 Token',
     usageTokensOut: '出力 Token',
     usageTimesUnit: '回',
+    askUserTitle: '{agent} からの質問（回答待ち）',
+    askUserSub: '回答すると AI がその場から作業を続行します',
+    askUserQuickPick: 'クイック選択（クリックで即送信）：',
+    askUserInputPlaceholder: '回答や指示を入力して Enter で送信...',
+    askUserSkip: 'この質問をスキップ',
   },
   'en-US': {
     appName: 'Yijie TeaParty',
@@ -546,6 +556,11 @@ export const I18N: Record<AppLanguage, Record<string, string>> = {
     usageTokensIn: 'Input Tokens',
     usageTokensOut: 'Output Tokens',
     usageTimesUnit: 'calls',
+    askUserTitle: '{agent} is asking for your input',
+    askUserSub: 'The AI will resume right where it paused once you reply',
+    askUserQuickPick: 'Quick options (click to submit):',
+    askUserInputPlaceholder: 'Type your answer and press Enter...',
+    askUserSkip: 'Skip question',
   },
 };
 

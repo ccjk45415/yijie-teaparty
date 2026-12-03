@@ -50,7 +50,13 @@ function parseSkillMarkdown(content, fallbackName) {
   return { name, description };
 }
 
-const BUILTIN_SKILLS_DIR = path.join(__dirname, 'builtin_skills');
+const rawBuiltinDir = path.join(__dirname, 'builtin_skills');
+// 打包后若位于 app.asar 内，优先映射到 app.asar.unpacked 真实磁盘路径，防止 agy/codex 等外部 CLI 读不到 SKILL.md 报红
+const unpackedBuiltinDir = rawBuiltinDir.replace(/app\.asar([\\/])/i, 'app.asar.unpacked$1');
+const BUILTIN_SKILLS_DIR =
+  unpackedBuiltinDir !== rawBuiltinDir && fs.existsSync(unpackedBuiltinDir)
+    ? unpackedBuiltinDir
+    : rawBuiltinDir;
 
 function scanLocalSkills(skillDirs) {
   const userDirs = Array.isArray(skillDirs) && skillDirs.length ? skillDirs : DEFAULT_SKILL_DIRS;

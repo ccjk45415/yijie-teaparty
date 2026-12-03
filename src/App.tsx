@@ -1,8 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { parseTaskDirectives, buildDagWaves } from './utils/taskDag.mjs';
+import { ProjectQueueModal, queueText } from './components/modals/ProjectQueueModal';
+import { ProjectCheckpoint, ProjectQueueSnapshot, ProjectTask, ProjectWorkspace, workspacesOverlap } from './projectQueue';
 import { GitDiffModal } from './components/modals/GitDiffModal';
 import { SnapshotHistoryMenu } from './components/modals/SnapshotHistoryMenu';
 import { DagPlanApprovalModal, DagPlanPreviewWaveItem } from './components/modals/DagPlanApprovalModal';
+import { UserQuestionModal } from './components/modals/UserQuestionModal';
 import {
   Sparkles,
   PlusCircle,
@@ -23,6 +26,7 @@ import {
   Edit3,
   UserPlus,
   Trash2,
+  ListTodo,
 } from 'lucide-react';
 import {
   AgentProfile,
@@ -36,6 +40,7 @@ import {
   GITHUB_REPO,
   MODE_META,
   PendingApproval,
+  PendingUserQuestion,
   TaskCardItem,
   THINKING_OPTIONS,
   UpdateCheckResult,
@@ -57,13 +62,54 @@ import {
   UpdateAvailableModal,
 } from './components/Modals';
 
+interface ProjectRun {
+  workspace: ProjectWorkspace | null;
+  cancelled: boolean;
+  pauseRequested: boolean;
+  task?: ProjectTask;
+  approvePlan?: (approved: boolean) => void;
+  finishing?: boolean;
+  pendingFinish?: { outcome: 'paused' | 'completed' | 'failed'; error?: string };
+
+}
+
+interface ChatTurn {
+  groupId: string;
+  effective: string;
+  replyTo?: ChatMessage | null;
+  snippet: string | null;
+}
+
 export default function App() {
   const [data, setData] = useState<AppStateData | null>(null);
   const [activeGroupId, setActiveGroupId] = useState('');
-  const [isOrchestrating, setIsOrchestrating] = useState(false);
+  const [runningGroups, setRunningGroups] = useState<string[]>([]);
+  const [showProjectQueue, setShowProjectQueue] = useState(false);
+  const [queue, setQueue] = useState<ProjectQueueSnapshot>({ revision: -1, tasks: [] });
+  const [queueError, setQueueError] = useState('');
+  const queueRef = useRef(queue);
+  const refreshQueue = useRef<() => Promise<void>>(async () => {});
+  const schedulerBusy = useRef(false);
+  const activeRuns = useRef(new Map<string, ProjectRun>());
+  const queuedTurnsRef = useRef<ChatTurn[]>([]);
   const [showRightPanel, setShowRightPanel] = useState(true);
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
+    const v = Number(localStorage.getItem('yijie_sidebar_w'));
+    return Number.isFinite(v) && v >= 190 && v <= 420 ? v : 244;
+  });
+  const [rightPanelWidth, setRightPanelWidth] = useState<number>(() => {
+    const v = Number(localStorage.getItem('yijie_right_w'));
+    return Number.isFinite(v) && v >= 260 && v <= 680 ? v : 328;
+  });
+  const [previewPanelWidth, setPreviewPanelWidth] = useState<number>(() => {
+    const v = Number(localStorage.getItem('yijie_preview_w'));
+    return Number.isFinite(v) && v >= 380 && v <= 1400 ? v : 620;
+  });
+  const [previewExpanded, setPreviewExpanded] = useState(false);
+  const [resizingPane, setResizingPane] = useState<'left' | 'right' | null>(null);
   const [previewFilePath, setPreviewFilePath] = useState<string | null>(null);
-  const [pendingApprovals, setPendingApprovals] = useState<PendingApproval[]>([]);
+  const [pendingApprovals, setPendingApprovals] = useState<(PendingApproval & { groupId: string })[]>([]);
+  const [pendingQuestions, setPendingQuestions] = useState<(PendingUserQuestion & { groupId: string })[]>([]);
 
   // 弹窗状态
   const [editingAgent, setEditingAgent] = useState<AgentProfile | 'new' | null>(null);
@@ -75,10 +121,11 @@ export default function App() {
   const [showOnboarding, setShowOnboarding] = useState(false);
   const [showProjectMemory, setShowProjectMemory] = useState(false);
   const [showGitDiff, setShowGitDiff] = useState(false);
-  const [pendingDagApproval, setPendingDagApproval] = useState<{
+  const [dagApprovals, setDagApprovals] = useState<{
+    groupId: string;
     waves: DagPlanPreviewWaveItem[][];
     resolve: (approved: boolean) => void;
-  } | null>(null);
+  }[]>([]);
   const [lastRollbackSnapshot, setLastRollbackSnapshot] = useState<{
     groupId: string;
     workspacePath: string;
@@ -122,12 +169,17 @@ export default function App() {
 
   const dataRef = useRef<AppStateData | null>(null);
   dataRef.current = data;
-  const cancelledRef = useRef(false);
-  const isOrchestratingRef = useRef(false);
-  const queuedTurnsRef = useRef<
-    { effective: string; groupId: string; replyTo?: ChatMessage | null; snippet: string | null }[]
-  >([]);
-  const activeTurnMsgMap = useRef<Record<string, { groupId: string; msgId: string; agentId: string }>>({});
+  const activeTurnMsgMap = useRef<Record<string, { groupId: string; msgId: string; agentId: string; error?: string }>>({});
+
+  useEffect(() => {
+    const tick = () => void refreshQueue.current();
+    const timer = setInterval(tick, 1000);
+    window.addEventListener('focus', tick);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('focus', tick);
+    };
+  }, []);
 
   // 初始化加载存档（自动无缝迁移旧版 Flutter 存档）并每天自动检查一次更新
   useEffect(() => {
@@ -147,6 +199,15 @@ export default function App() {
     let dailyTimer: ReturnType<typeof setInterval> | null = null;
     window.teaparty.loadState().then((loaded) => {
       const snap = loaded && loaded.groups?.length ? loaded : createSeedState();
+      // 上次退出时的流式消息保留内容，结束计时和临时忙碌状态。
+      snap.agents = snap.agents.map((agent) => agent.isBusy
+        ? { ...agent, isBusy: false, statusText: '待命中' }
+        : agent);
+      for (const [groupId, messages] of Object.entries(snap.messagesByGroup)) {
+        snap.messagesByGroup[groupId] = messages.map((message) => message.isStreaming
+          ? { ...message, isStreaming: false, liveStatus: '', content: message.content || '⏹️ 上次运行已中断。' }
+          : message);
+      }
       // 如果旧存档里还是默认占位仓库，自动同步为最新配置的开源仓库
       if (!snap.settings.githubRepo || snap.settings.githubRepo === 'yijie-teaparty/yijie-teaparty') {
         snap.settings.githubRepo = GITHUB_REPO;
@@ -206,14 +267,25 @@ export default function App() {
       const { groupId, msgId, agentId } = info;
 
       if (ev.type === 'approval_request' && ev.approval) {
-        setPendingApprovals((prev) => [...prev, ev.approval]);
+        setPendingApprovals((prev) => [...prev, { ...ev.approval, groupId }]);
         window.teaparty.sendNotification?.(
           `⚠️ ${ev.approval.agentName} 请求操作审批`,
           ev.approval.summary || '请切回《异界茶话会》批准或拒绝该操作'
         );
         return;
       }
+      if (ev.type === 'user_question' && ev.question) {
+        setPendingQuestions((prev) => [...prev, { ...ev.question, groupId }]);
+        window.teaparty.sendNotification?.(
+          `❓ ${ev.question.agentName} 向你提问`,
+          String(ev.question.question || '').slice(0, 100)
+        );
+        return;
+      }
 
+      if (ev.type === 'error') info.error = ev.message;
+      const cancelled = activeRuns.current.get(groupId)?.cancelled;
+      const stillBusy = Object.values(activeTurnMsgMap.current).some((turn) => turn !== info && turn.agentId === agentId);
       setData((prev) => {
         if (!prev) return prev;
         let nextAgents = prev.agents;
@@ -272,7 +344,7 @@ export default function App() {
               isStreaming: false,
               liveStatus: '',
               durationSec: m.startedAt ? Math.max(1, Math.round((Date.now() - m.startedAt) / 1000)) : m.durationSec,
-              content: m.content || (cancelledRef.current ? '⏹️ 已手动中断本次生成。' : '（已完成操作）'),
+              content: m.content || (cancelled ? '⏹️ 已手动中断本次生成。' : '（已完成操作）'),
             };
           }
           return m;
@@ -284,7 +356,7 @@ export default function App() {
           const st = dataRef.current?.settings;
           playSkinSound(st?.bgTheme, 'replyDone', st?.soundEnabled);
         }
-        if (ev.type === 'done') {
+        if (ev.type === 'done' && !stillBusy) {
           nextAgents = prev.agents.map((a) => (a.id === agentId ? { ...a, isBusy: false, statusText: '待命中' } : a));
         }
         return {
@@ -345,7 +417,7 @@ export default function App() {
         .loadDagRunState(ws)
         .then((dagState) => {
           if (!alive) return;
-          if (dagState && (dagState.completedWaveCount < dagState.totalWaves || dagState.phase === 'verifying')) {
+          if (dagState?.groupId === gId && (dagState.completedWaveCount < dagState.totalWaves || dagState.phase === 'verifying')) {
             setResumableDag({
               groupId: gId,
               workspacePath: ws,
@@ -374,6 +446,17 @@ export default function App() {
       </div>
     );
   }
+
+  const isOrchestrating = runningGroups.includes(activeGroup.id);
+  const pendingDagApproval = dagApprovals[0];
+  const updateQueue: typeof window.teaparty.updateProjectQueue = async (action, input) => {
+    const result = await window.teaparty.updateProjectQueue(action, input);
+    if (result.revision > queueRef.current.revision) {
+      queueRef.current = result;
+      setQueue(result);
+    }
+    return result;
+  };
 
   const updateGroupById = (groupId: string, fn: (g: ChatGroup) => ChatGroup) => {
     setData((prev) =>
@@ -438,12 +521,27 @@ export default function App() {
     extraDirective: string,
     goldfishReview = false
   ) => {
+    const run = activeRuns.current.get(group.id);
+    if (run?.cancelled) return '';
     const latestSnap = dataRef.current!;
     const latestAgent = latestSnap.agents.find((a) => a.id === agent.id) || agent;
     const members = group.memberAgentIds
       .map((id) => latestSnap.agents.find((a) => a.id === id))
       .filter(Boolean) as AgentProfile[];
     const history = (latestSnap.messagesByGroup[group.id] || []).slice();
+    if (run?.task) {
+      const goalIndex = history.findIndex((message) => message.id === run.task!.occurrenceId);
+      if (goalIndex >= 0) {
+        // 插话会排在独立的回合。当前任务始终以保存的目标为准。
+        for (let i = history.length - 1; i > goalIndex; i--) {
+          if (history[i].senderType === 'user') history.splice(i, 1);
+        }
+      }
+      extraDirective = `【当前任务目标与验收标准】
+${run.task.goal}
+
+${extraDirective}`;
+    }
 
     const msgId = crypto.randomUUID();
     const turnId = crypto.randomUUID();
@@ -477,16 +575,20 @@ export default function App() {
         : prev
     );
 
-    const reply = await window.teaparty.runAgentTurn({
-      turnId,
-      agent: latestAgent,
-      group,
-      groupMembers: members,
-      history,
-      extraDirective,
-      settings: latestSnap.settings,
-      goldfishReview,
-    });
+    let reply = '';
+    const turn = activeTurnMsgMap.current[turnId];
+    try {
+      reply = await window.teaparty.runAgentTurn({
+        turnId, agent: latestAgent, group, groupMembers: members, history, extraDirective,
+        settings: latestSnap.settings, goldfishReview,
+      });
+    } catch (error) {
+      turn.error = String(error);
+    } finally {
+      delete activeTurnMsgMap.current[turnId];
+    }
+    const stillBusy = Object.values(activeTurnMsgMap.current).some((entry) => entry.agentId === latestAgent.id);
+    const cancelled = run?.cancelled;
     // 兜底同步结束状态（防止 invoke 返回比 IPC 'done' 事件快一瞬间导致 isStreaming / 计时器卡住）
     setData((prev) => {
       if (!prev) return prev;
@@ -499,12 +601,13 @@ export default function App() {
               liveStatus: '',
               durationSec:
                 m.durationSec ?? (m.startedAt ? Math.max(1, Math.round((Date.now() - m.startedAt) / 1000)) : undefined),
-              content: m.content || reply || (cancelledRef.current ? '⏹️ 已手动中断本次生成。' : '（已完成操作）'),
+              isError: m.isError || Boolean(turn.error),
+              content: m.content || reply || turn.error || (cancelled ? '⏹️ 已手动中断本次生成。' : '（已完成操作）'),
             }
           : m
       );
       const nextAgents = prev.agents.map((a) =>
-        a.id === latestAgent.id ? { ...a, isBusy: false, statusText: '待命中' } : a
+        a.id === latestAgent.id && !stillBusy ? { ...a, isBusy: false, statusText: '待命中' } : a
       );
       return {
         ...prev,
@@ -522,8 +625,7 @@ export default function App() {
         },
       };
     }
-    delete activeTurnMsgMap.current[turnId];
-    return reply || '';
+    return turn.error && !cancelled ? `[错误] ${turn.error}` : reply;
   };
 
   const compactGroupMemory = (groupId: string, autoTrigger = false) => {
@@ -588,7 +690,17 @@ export default function App() {
       groups: nextGroups,
       messagesByGroup: { ...snap.messagesByGroup, [groupId]: nextMsgs },
     };
-    setData(dataRef.current);
+    setData((prev) => prev && ({
+      ...prev,
+      groups: prev.groups.map((g) => g.id === groupId
+        ? { ...g, memorySummary: newSummary, memoryCompressedCount: (g.memoryCompressedCount || 0) + toArchive.length }
+        : g),
+      messagesByGroup: {
+        ...prev.messagesByGroup,
+        [groupId]: [noticeMsg, ...(prev.messagesByGroup[groupId] || []).filter((m) =>
+          kept.some((k) => k.id === m.id) || !list.some((old) => old.id === m.id))],
+      },
+    }));
   };
 
   const exportGroupMarkdown = async (group: ChatGroup) => {
@@ -629,22 +741,29 @@ export default function App() {
     members: AgentProfile[],
     replyTo?: ChatMessage | null,
     snippet?: string | null,
-    resumeDagState?: any
+    resumeDagState?: Partial<ProjectCheckpoint>
   ) => {
+    const run = activeRuns.current.get(group.id)!;
+    const shouldYield = () => run.cancelled || run.pauseRequested;
+    const checkReply = (reply: string) => {
+      if (run.task && !shouldYield() && (!reply.trim() || /^(❌|\[错误\]|\[调用失败\]|API\s*请求失败|Error:|错误：)/i.test(reply.trim()))) {
+        throw new Error(reply.trim().slice(0, 500) || queueText(data.settings.language).noReply);
+      }
+    };
+    const saveCheckpoint = async (checkpoint: ProjectCheckpoint) => {
+      if (!run.task) return;
+      const result = await updateQueue('checkpoint', { id: run.task.id, runId: run.task.runId!, checkpoint });
+      if (!result.task) throw new Error(queueText(data.settings.language).runLost);
+      run.task = result.task;
+    };
     // 长对话快到极限时自动压缩记忆（超过 36 条或累计超过 32,000 字）
     const curMsgs = dataRef.current?.messagesByGroup[group.id] || [];
     const totalChars = curMsgs.reduce((acc, m) => acc + String(m.content || '').length, 0);
     if (curMsgs.length >= 36 || totalChars >= 32000) {
       compactGroupMemory(group.id, true);
     }
-    const freshGroup = dataRef.current?.groups.find((g) => g.id === group.id) || group;
     const curSettings = dataRef.current?.settings || data.settings;
     const userName = curSettings.userName || '用户';
-    cancelledRef.current = false;
-    isOrchestratingRef.current = true;
-    setIsOrchestrating(true);
-    group = freshGroup;
-
     try {
       const replyHint = replyTo ? `（${userName}引用了 ${replyTo.senderName} 的发言：“${snippet || ''}”）` : '';
       const mentioned = extractMentioned(effective, members);
@@ -658,7 +777,7 @@ export default function App() {
         const queue = [...mentioned];
         let hops = 0;
         const maxHops = isNormal ? 3 : Math.min(6, Math.max(2, group.maxAutoTurns || 6));
-        while (queue.length && !cancelledRef.current && hops < maxHops) {
+        while (queue.length && !shouldYield() && hops < maxHops) {
           const ag = queue.shift()!;
           const isFollow = hops >= mentioned.length;
           const reply = await invokeSingleAgent(
@@ -669,8 +788,9 @@ export default function App() {
               : `${userName}在群里直接 @了你，请针对${userName}的发言回应。${replyHint} ${normalSuffix}`,
             Boolean(isFollow && group.goldfishReview)
           );
+          checkReply(reply);
           hops++;
-          if (cancelledRef.current || hops >= maxHops) break;
+          if (shouldYield() || hops >= maxHops) break;
           if (!isNormal || data.settings.allowNormalChatAutoMention) {
             const nextHits = extractMentioned(
               reply,
@@ -685,7 +805,7 @@ export default function App() {
         const queue = [...members];
         let turns = 0;
         const maxTurns = isNormal ? members.length + 1 : members.length + 2;
-        while (queue.length && !cancelledRef.current && turns < maxTurns) {
+        while (queue.length && !shouldYield() && turns < maxTurns) {
           const ag = queue.shift()!;
           const isInitial = turns < members.length;
           const reply = await invokeSingleAgent(
@@ -697,8 +817,9 @@ export default function App() {
                 : `这是自由讨论模式，请结合${userName}与队友的发言发表看法或行动。${replyHint}`
               : `刚才有队友在群里 @了你，请自然接话回应；如需收尾请不要再 @其他队友。${normalSuffix}`
           );
+          checkReply(reply);
           turns++;
-          if (cancelledRef.current || turns >= maxTurns) break;
+          if (shouldYield() || turns >= maxTurns) break;
           if ((!isInitial || turns === members.length) && (!isNormal || data.settings.allowNormalChatAutoMention)) {
             const nextHits = extractMentioned(
               reply,
@@ -710,6 +831,7 @@ export default function App() {
           }
         }
       } else if (group.collaborationMode === 'orchestrated') {
+        if (shouldYield()) return;
         const leader = members.find((m) => m.id === group.leaderAgentId) || members[0];
         const teammates = members.filter((m) => m.id !== leader.id);
         const thinkLabel = (s: string) => THINKING_OPTIONS.find((o) => o.value === s)?.label || s;
@@ -822,8 +944,15 @@ export default function App() {
           }
         }
 
+        if (run.task && !resumeDagState && runLevelSnapshot) {
+          await saveCheckpoint({
+            groupId: group.id, leaderAgentId: leader.id, completedWaveCount: 0, totalWaves: 0,
+            phase: 'waves', waves: [], runLevelSnapshot,
+          });
+        }
+        if (shouldYield()) return;
         let leaderReply = '';
-        if (!resumeDagState) {
+        if (!resumeDagState?.waves?.length) {
           leaderReply = await invokeSingleAgent(
             leader,
             group,
@@ -843,6 +972,7 @@ export default function App() {
               `   - 有先后依赖的分阶段 DAG 任务：[TASK:T1 @架构师] 制定接口规范，下一行 [TASK:T2 after:T1 @队友A] 开发核心模块，[TASK:T3 after:T1 @队友B] 开发界面，[TASK:T4 after:T2,T3 @队友C] 集成与联调验收\n` +
               `   （系统会自动按拓扑波次调度：同一波次内不同队友真正并发执行并自动合并回主分支，下一波基于最新主分支继续开发！）`
           );
+          checkReply(leaderReply);
         }
 
         const isAgentReplyError = (reply: string) => {
@@ -872,8 +1002,9 @@ export default function App() {
         };
 
         let pendingResume = resumeDagState || null;
-        let reworkRound = 0;
-        while (!cancelledRef.current && teammates.length) {
+        let reworkRound = resumeDagState?.reworkRound || 0;
+        let planApproved = Boolean(resumeDagState?.planApproved);
+        while (!shouldYield() && teammates.length) {
           let dag: ReturnType<typeof parseAssigned>;
           let startWaveIdx = 0;
 
@@ -887,7 +1018,7 @@ export default function App() {
                     teammates.find((t) => t.name === raw.assigneeName) ||
                     teammates[0];
                   if (!ag) return null;
-                  const tid = crypto.randomUUID();
+                  const tid = raw.taskId || crypto.randomUUID();
                   const alreadyDone = wIdx < (pendingResume.completedWaveCount || 0);
                   upsertTask(group.id, {
                     id: tid,
@@ -932,10 +1063,13 @@ export default function App() {
             pendingResume = null;
           } else {
             dag = parseAssigned(leaderReply);
-            if (!dag.waves.length) break;
+            if (!dag.waves.length) {
+              checkReply(leaderReply);
+              break;
+            }
 
             // DAG 非法依赖或循环依赖校验：先自动让队长重新规划一次；若二次校验仍失败则硬阻断中止！
-            if ((dag.invalidDependencies.length > 0 || dag.hasCycle) && !cancelledRef.current) {
+            if ((dag.invalidDependencies.length > 0 || dag.hasCycle) && !run.cancelled) {
               const issueLines: string[] = [];
               if (dag.invalidDependencies.length > 0) {
                 issueLines.push(
@@ -964,7 +1098,8 @@ export default function App() {
                 group,
                 `你刚才输出的任务依赖图存在以下错误，系统已拒绝按错误依赖直接执行：\n${issueLines.join('\n')}\n请立即修正任务编号与 after: 依赖关系，重新输出完整、无环且引用有效的 [TASK:...] 清单（可选队友：\n${roster}）。`
               );
-              if (cancelledRef.current) break;
+              if (shouldYield()) break;
+              checkReply(replanReply);
               const replanned = parseAssigned(replanReply);
               if (!replanned.waves.length || replanned.invalidDependencies.length > 0 || replanned.hasCycle) {
                 appendMessage(group.id, {
@@ -976,6 +1111,7 @@ export default function App() {
                   content: `🚫 DAG 二次校验未通过（重排后仍存在非法依赖、循环依赖或空任务清单），程序已中止执行以防按错误依赖跑偏，请人工调整需求或指定步骤。`,
                   timestamp: new Date().toISOString(),
                 });
+                checkReply('');
                 break;
               }
               dag = replanned;
@@ -985,9 +1121,9 @@ export default function App() {
 
           // 持久化本轮 DAG 断点进度（原子写盘，涵盖 waves 与 verifying 阶段）
           const persistDagProgress = async (completedCount: number, phase: 'waves' | 'verifying' = 'waves') => {
-            if (!group.workspacePath || !window.teaparty.saveDagRunState) return;
             const serializedWaves = dag.waves.map((w) =>
               w.map((it) => ({
+                taskId: it.taskId,
                 dagId: it.dagId,
                 dependsOn: it.dependsOn,
                 wave: it.wave,
@@ -996,17 +1132,16 @@ export default function App() {
                 assigneeName: it.ag.name,
               }))
             );
-            await window.teaparty
-              .saveDagRunState(group.workspacePath, {
-                groupId: group.id,
-                leaderAgentId: leader.id,
-                phase,
-                completedWaveCount: completedCount,
-                totalWaves: dag.waves.length,
-                waves: serializedWaves,
-                runLevelSnapshot,
-              })
-              .catch(() => {});
+            const checkpoint = {
+              groupId: group.id, leaderAgentId: leader.id, phase, completedWaveCount: completedCount,
+              totalWaves: dag.waves.length, waves: serializedWaves, runLevelSnapshot, planApproved, reworkRound,
+            };
+            if (run.task) {
+              await saveCheckpoint(checkpoint);
+              return;
+            }
+            if (!group.workspacePath || !window.teaparty.saveDagRunState) return;
+            await window.teaparty.saveDagRunState(group.workspacePath, checkpoint).catch(() => {});
             setResumableDag({
               groupId: group.id,
               workspacePath: group.workspacePath,
@@ -1018,16 +1153,18 @@ export default function App() {
               updatedAt: new Date().toISOString(),
             });
           };
-          if (startWaveIdx === 0 && (dag.waves.length > 1 || Boolean(group.workspacePath))) {
+          if (startWaveIdx === 0 && (run.task || dag.waves.length > 1 || Boolean(group.workspacePath))) {
             await persistDagProgress(0, 'waves');
           }
+          if (shouldYield()) break;
 
           // 可选「开工前先确认 DAG 计划」：用户开启后，展示清晰波次清单等待批准再开工
           if (
             startWaveIdx === 0 &&
             reworkRound === 0 &&
+            !planApproved &&
             Boolean(data.settings.confirmDagPlanBeforeRun) &&
-            !cancelledRef.current
+            !shouldYield()
           ) {
             const previewWaves: DagPlanPreviewWaveItem[][] = dag.waves.map((w) =>
               w.map((it) => ({
@@ -1039,10 +1176,13 @@ export default function App() {
               }))
             );
             const approved = await new Promise<boolean>((resolve) => {
-              setPendingDagApproval({ waves: previewWaves, resolve });
+              run.approvePlan = resolve;
+              setDagApprovals((prev) => [...prev, { groupId: group.id, waves: previewWaves, resolve }]);
             });
-            setPendingDagApproval(null);
-            if (!approved || cancelledRef.current) {
+            run.approvePlan = undefined;
+            setDagApprovals((prev) => prev.filter((plan) => plan.groupId !== group.id));
+            if (shouldYield()) break;
+            if (!approved) {
               appendMessage(group.id, {
                 id: crypto.randomUUID(),
                 groupId: group.id,
@@ -1052,12 +1192,16 @@ export default function App() {
                 content: '⏹️ 你已取消本次 DAG 执行计划，未触发任何队友写入操作。',
                 timestamp: new Date().toISOString(),
               });
-              if (group.workspacePath && window.teaparty.clearDagRunState) {
+              if (run.task) {
+                run.pauseRequested = true;
+              } else if (group.workspacePath && window.teaparty.clearDagRunState) {
                 await window.teaparty.clearDagRunState(group.workspacePath).catch(() => {});
                 setResumableDag((prev) => (prev && prev.groupId === group.id ? null : prev));
               }
               break;
             }
+            planApproved = true;
+            if (run.task) await persistDagProgress(0, 'waves');
           }
 
           if (dag.waves.length > 1 || dag.hasDependencies) {
@@ -1086,7 +1230,7 @@ export default function App() {
           let waveTaskFailed = false;
 
           for (let waveIdx = startWaveIdx; waveIdx < dag.waves.length; waveIdx++) {
-            if (cancelledRef.current) break;
+            if (shouldYield()) break;
             const waveItems = dag.waves[waveIdx];
             const waveLabel = dag.waves.length > 1 ? `第 ${waveIdx + 1}/${dag.waves.length} 波` : '';
 
@@ -1171,7 +1315,7 @@ export default function App() {
               const wt = wtByAgent.get(items[0].ag.id);
               const targetGroup = wt ? { ...group, workspacePath: wt.worktreePath } : group;
               for (const item of items) {
-                if (cancelledRef.current) break;
+                if (run.cancelled) break;
                 upsertTask(group.id, {
                   id: item.taskId,
                   dagId: item.dagId,
@@ -1199,7 +1343,7 @@ export default function App() {
                 }请充分使用技能完成并在群里汇报成果和文件路径。`;
                 try {
                   replyText = await invokeSingleAgent(item.ag, targetGroup, taskPromptText);
-                  if (!cancelledRef.current && isAgentReplyError(replyText)) {
+                  if (!run.cancelled && isAgentReplyError(replyText)) {
                     taskErrored = true;
                   }
                 } catch (err: any) {
@@ -1208,7 +1352,7 @@ export default function App() {
                 }
 
                 // 仅当回复本身确认为错误（而非正常回复里顺口提到 429）且命中限流/额度特征时，触发自动故障转移
-                if (taskErrored && !cancelledRef.current && isQuotaOrRateLimitError(replyText)) {
+                if (taskErrored && !run.cancelled && isQuotaOrRateLimitError(replyText)) {
                   const backup = pickFailoverTeammate(item.ag, busyAgentIdsInWave);
                   if (backup) {
                     busyAgentIdsInWave.add(backup.id);
@@ -1238,7 +1382,7 @@ export default function App() {
                         targetGroup,
                         `【额度故障转移接力】原成员 @${item.ag.name} 触发额度/限流限制，现由你接力完成子任务 [${item.dagId}]：\n${taskPromptText}`
                       );
-                      if (!cancelledRef.current && !isAgentReplyError(failoverReply)) {
+                      if (!run.cancelled && !isAgentReplyError(failoverReply)) {
                         taskErrored = false;
                       }
                     } catch (_) {
@@ -1256,14 +1400,14 @@ export default function App() {
                   title: item.title,
                   assigneeAgentId: finalAssignee.id,
                   assigneeName: finalAssignee.name,
-                  status: cancelledRef.current || taskErrored ? 'blocked' : 'done',
+                  status: run.cancelled || taskErrored ? 'blocked' : 'done',
                 });
               }
             };
 
             if (fallbackSerial) {
               for (const items of byAgent.values()) {
-                if (cancelledRef.current) break;
+                if (run.cancelled) break;
                 await runAgentItems(items);
               }
             } else {
@@ -1271,7 +1415,7 @@ export default function App() {
             }
 
             // 停止 = 暂停，绝不销毁成果：只清理无改动的空 Worktree，保留所有已有代码改动的现场！
-            if (cancelledRef.current) {
+            if (run.cancelled) {
               if (activeWorktrees.length && group.workspacePath) {
                 try {
                   const pRes = await window.teaparty.preserveOrCleanupWorktrees(group.workspacePath, activeWorktrees);
@@ -1448,7 +1592,7 @@ export default function App() {
             }
           }
 
-          if (cancelledRef.current) break;
+          if (shouldYield()) break;
           if (waveAborted && dag.waves.length > 1) {
             appendMessage(group.id, {
               id: crypto.randomUUID(),
@@ -1468,7 +1612,7 @@ export default function App() {
           const verifyCmd = String(data.settings.autoVerifyCommand || '').trim();
           const verifyTimeoutSec = data.settings.autoVerifyTimeoutSec ?? 180;
           const strictVerifyGate = data.settings.strictVerifyGate ?? true;
-          if (verifyCmd && group.workspacePath && !cancelledRef.current) {
+          if (verifyCmd && group.workspacePath && !run.cancelled) {
             try {
               const vRes = await window.teaparty.runVerifyCommand(group.workspacePath, verifyCmd, verifyTimeoutSec);
               if (!vRes?.skipped) {
@@ -1519,6 +1663,7 @@ export default function App() {
             }
           }
 
+          if (shouldYield()) break;
           const reviewReply = await invokeSingleAgent(
             leader,
             group,
@@ -1530,7 +1675,7 @@ export default function App() {
             Boolean(group.goldfishReview)
           );
 
-          if (cancelledRef.current) break;
+          if (run.cancelled) break;
 
           const hasExplicitTasks = /\[TASK:[^\]]*@[^\]]+\]/i.test(reviewReply);
           const saysRework = /需返工|打回|暂不交付|未通过/.test(reviewReply) && !/验收通过|已通过验收/.test(reviewReply);
@@ -1539,22 +1684,23 @@ export default function App() {
           const hardBlockedByVerify = strictVerifyGate && (verifyFailed || waveAborted || waveTaskFailed || reviewErrored);
 
           const clearCompletedDagState = async () => {
-            if (group.workspacePath && window.teaparty.clearDagRunState) {
+            if (!run.task && group.workspacePath && window.teaparty.clearDagRunState) {
               await window.teaparty.clearDagRunState(group.workspacePath).catch(() => {});
               setResumableDag((prev) => (prev && prev.groupId === group.id ? null : prev));
             }
             // 交付完成后解除整轮总快照的 pinned 锁定，使其回归常规 12 条上限淘汰，防止长期磁盘堆积
-            if (runLevelSnapshot?.id && group.workspacePath && window.teaparty.unpinRollbackSnapshot) {
+            if (!run.task && runLevelSnapshot?.id && group.workspacePath && window.teaparty.unpinRollbackSnapshot) {
               await window.teaparty.unpinRollbackSnapshot(group.workspacePath, runLevelSnapshot.id).catch(() => {});
             }
           };
 
           if (!autoRework) {
-            if (hardBlockedByVerify) {
+            if (hardBlockedByVerify || (run.task && (waveTaskFailed || waveAborted || reviewErrored || saysRework || verifyFailed))) {
               const reasons = [
                 verifyFailed ? `验收命令 \`${verifyCmd}\` 未通过` : '',
                 waveAborted ? 'Worktree 合并/阶段提交失败' : '',
                 waveTaskFailed ? '存在失败子任务' : '',
+                reviewErrored ? '队长未返回有效验收结果' : '',
               ]
                 .filter(Boolean)
                 .join('、');
@@ -1567,13 +1713,17 @@ export default function App() {
                 content: `🚫 严格门禁已拦截交付（原因：${reasons}）。请修复报错、开启自动返工，或点击顶部「一键回滚」撤销整轮修改。`,
                 timestamp: new Date().toISOString(),
               });
-            } else {
+              if (run.task && !shouldYield()) throw new Error(reasons || queueText(data.settings.language).verifyFailed);
+            } else if (!shouldYield()) {
               await clearCompletedDagState();
             }
             break;
           }
 
+          if (shouldYield()) break;
           if (!hasExplicitTasks && !saysRework && !hardBlockedByVerify) {
+            if (run.task && (waveTaskFailed || waveAborted || verifyFailed)) throw new Error(queueText(data.settings.language).verifyFailed);
+            checkReply(reviewReply);
             await clearCompletedDagState();
             break;
           }
@@ -1591,6 +1741,7 @@ export default function App() {
                 : `⏹️ 已达到自动返工防循环上限（${maxRework} 轮），流程已暂停等待${userName}指示。`,
               timestamp: new Date().toISOString(),
             });
+            if (run.task) throw new Error(queueText(data.settings.language).verifyFailed);
             break;
           }
 
@@ -1624,7 +1775,7 @@ export default function App() {
       } else if (group.collaborationMode === 'relay') {
         let cur = members.find((m) => m.id === group.leaderAgentId) || members[0];
         const maxT = group.maxAutoTurns || 6;
-        for (let i = 0; i < maxT && !cancelledRef.current; i++) {
+        for (let i = 0; i < maxT && !shouldYield(); i++) {
           const others = members.filter((m) => m.id !== cur.id);
           const reply = await invokeSingleAgent(
             cur,
@@ -1632,114 +1783,254 @@ export default function App() {
             `当前为【接力互审模式】（第 ${i + 1}/${maxT} 轮）。如需队友接力或 Review 请在末尾 @对方（可选：${others.map((o) => '@' + o.name).join('、')}）；若已圆满完成请直接收尾。`,
             Boolean(i > 0 && group.goldfishReview)
           );
+          checkReply(reply);
           const next = extractMentioned(reply, others)[0];
           if (!next) break;
           cur = next;
         }
       }
     } finally {
-      isOrchestratingRef.current = false;
-      setIsOrchestrating(false);
-      if (!cancelledRef.current) {
+      if (!run.task && !shouldYield()) {
         window.teaparty.sendNotification?.(
           `✨ ${group.name} 已完成回复`,
           '本轮智能体协作已汇报完毕，点击查看详情'
         );
       }
     }
+  };
 
-    // 若运行期间用户有排队的插话，且未手动点暂停，则自动衔接处理队列中的插话
-    if (!cancelledRef.current && queuedTurnsRef.current.length > 0) {
-      const batch = queuedTurnsRef.current.splice(0);
-      const lastItem = batch[batch.length - 1];
-      const mergedText = batch.map((b) => b.effective).join('\n');
-      const snap = dataRef.current;
-      const nextGroup = snap?.groups.find((g) => g.id === lastItem.groupId) || group;
-      const nextMembers = nextGroup.memberAgentIds
-        .map((id) => snap?.agents.find((a) => a.id === id))
-        .filter(Boolean) as AgentProfile[];
-      if (nextMembers.length) {
-        await runOrchestration(mergedText, nextGroup, nextMembers, lastItem.replyTo, lastItem.snippet);
+  const canRun = (groupId: string, workspace: ProjectWorkspace | null) =>
+    !activeRuns.current.has(groupId) &&
+    [...activeRuns.current.values()].every((run) => !workspacesOverlap(run.workspace, workspace));
+
+  const endRun = (groupId: string) => {
+    activeRuns.current.delete(groupId);
+    setRunningGroups([...activeRuns.current.keys()]);
+  };
+
+  const startRun = (groupId: string, workspace: ProjectWorkspace | null) => {
+    if (!canRun(groupId, workspace)) return null;
+    const run: ProjectRun = { workspace, cancelled: false, pauseRequested: false };
+    activeRuns.current.set(groupId, run);
+    setRunningGroups([...activeRuns.current.keys()]);
+    return run;
+  };
+
+  const membersOf = (group: ChatGroup) => {
+    const agents = dataRef.current?.agents || [];
+    return group.memberAgentIds.map((id) => agents.find((agent) => agent.id === id)).filter(Boolean) as AgentProfile[];
+  };
+
+  const runExclusive = async (group: ChatGroup, work: () => Promise<void>) => {
+    const workspace = await window.teaparty.resolveProjectWorkspace(group.workspacePath);
+    if (!startRun(group.id, workspace)) return;
+    try {
+      await work();
+    } finally {
+      endRun(group.id);
+      void refreshQueue.current();
+    }
+  };
+
+  const finishProjectTask = async (groupId: string, run: ProjectRun) => {
+    if (run.finishing) return;
+    run.finishing = true;
+    const task = run.task!;
+    try {
+      const result = await updateQueue('finish', { id: task.id, runId: task.runId!, ...run.pendingFinish! });
+      endRun(groupId);
+      if (result.task && run.pendingFinish?.outcome === 'completed') {
+        const snapshotId = task.checkpoint?.runLevelSnapshot?.id;
+        if (snapshotId) await window.teaparty.unpinRollbackSnapshot(task.workspace, snapshotId).catch(console.error);
+        window.teaparty.sendNotification?.(queueText(dataRef.current?.settings.language).completed, task.goal.slice(0, 100));
       }
+    } finally {
+      run.finishing = false;
+    }
+  };
+
+  const runProjectTask = async (task: ProjectTask, group: ChatGroup, run: ProjectRun) => {
+    const isPaused = () => run.pauseRequested || run.cancelled;
+    try {
+      const result = await updateQueue('start', { id: task.id });
+      if (!result.task) {
+        endRun(group.id);
+        return;
+      }
+      run.task = result.task;
+      const status = queueRef.current.tasks.find((item) => item.id === task.id)?.status;
+      if (status === 'pausing') run.pauseRequested = true;
+      if (!isPaused()) {
+        const messages = dataRef.current?.messagesByGroup[group.id] || [];
+        if (!messages.some((message) => message.id === task.occurrenceId)) {
+          const goal = {
+            id: task.occurrenceId, groupId: group.id, senderType: 'user' as const, senderId: 'user',
+            senderName: dataRef.current?.settings.userName || '用户',
+            content: task.goal, timestamp: new Date().toISOString(),
+          };
+          appendMessage(group.id, goal);
+        }
+        await runOrchestration(task.goal, group, membersOf(group), null, null, run.task.checkpoint);
+      }
+      run.pendingFinish = { outcome: isPaused() ? 'paused' : 'completed' };
+    } catch (error) {
+      if (!run.task) {
+        endRun(group.id);
+        throw error;
+      }
+      run.pendingFinish = { outcome: isPaused() ? 'paused' : 'failed', error: error instanceof Error ? error.message : String(error) };
+    }
+    await finishProjectTask(group.id, run);
+  };
+
+  refreshQueue.current = async () => {
+    if (schedulerBusy.current) return;
+    schedulerBusy.current = true;
+    const labels = queueText(dataRef.current?.settings.language);
+    try {
+      for (const [groupId, run] of activeRuns.current) {
+        if (run.pendingFinish) await finishProjectTask(groupId, run);
+      }
+      await updateQueue('list');
+
+      const findGroup = (id: string) => dataRef.current?.groups.find((group) => group.id === id);
+      const paths = new Map<string, Promise<ProjectWorkspace | null>>();
+      const resolveWorkspace = (directory: string) => {
+        if (!paths.has(directory)) paths.set(directory, window.teaparty.resolveProjectWorkspace(directory));
+        return paths.get(directory)!;
+      };
+      for (const turn of [...queuedTurnsRef.current]) {
+        const group = findGroup(turn.groupId);
+        if (!group || !membersOf(group).length || !queuedTurnsRef.current.includes(turn)) {
+          queuedTurnsRef.current = queuedTurnsRef.current.filter((entry) => entry !== turn);
+          continue;
+        }
+        if (activeRuns.current.has(group.id)) continue;
+        const workspace = await resolveWorkspace(group.workspacePath);
+        if (!queuedTurnsRef.current.includes(turn) || findGroup(group.id)?.workspacePath !== group.workspacePath) continue;
+        if (!startRun(group.id, workspace)) continue;
+        queuedTurnsRef.current = queuedTurnsRef.current.filter((entry) => entry !== turn);
+        void runOrchestration(turn.effective, group, membersOf(group), turn.replyTo, turn.snippet)
+          .catch((error) => setQueueError(String(error)))
+          .finally(() => {
+            endRun(group.id);
+            void refreshQueue.current();
+          });
+      }
+
+      const tasks = queueRef.current.tasks;
+      const due = tasks.filter((task) => task.status === 'queued' && task.scheduledAt <= Date.now())
+        .sort((a, b) => Number(b.started) - Number(a.started) || a.scheduledAt - b.scheduledAt);
+      for (const task of due) {
+        if (activeRuns.current.has(task.groupId)) continue;
+        const group = findGroup(task.groupId);
+        const workspace = group && await resolveWorkspace(group.workspacePath);
+        const saved = workspace && await resolveWorkspace(task.workspace);
+        if (!group || !workspace || !saved || workspace.key !== saved.key || !membersOf(group).length) {
+          await updateQueue('unavailable', { id: task.id, error: labels.unavailable });
+          continue;
+        }
+        if (findGroup(group.id)?.workspacePath !== group.workspacePath) continue;
+        // 已暂停的断点保留优先权，避免后续计划改变待续作的项目。
+        const paused = queueRef.current.tasks.filter((other) => other.id !== task.id && other.started && (
+          other.status === 'paused' || (other.status === 'failed' && other.checkpoint?.totalWaves)
+        ));
+        const blocked = (await Promise.all(paused.map(async (other) =>
+          workspacesOverlap(workspace, await resolveWorkspace(other.workspace))
+        ))).some(Boolean);
+        if (blocked) continue;
+        const run = startRun(group.id, workspace);
+        if (run) {
+          void runProjectTask(task, group, run).catch((error) => setQueueError(String(error)));
+        }
+      }
+    } catch (error) {
+      setQueueError(String(error));
+    } finally {
+      schedulerBusy.current = false;
     }
   };
 
   const handleSend = async (rawText: string, attachments: string[], replyTo?: ChatMessage | null) => {
-    const text = rawText.trim();
-    const effective = text || `请查看我发送的 ${attachments.length} 个附件。`;
-    const group = activeGroup;
-    const members = activeMembers;
-    if (!members.length) return;
-
+    if (!activeMembers.length) return;
+    const groupId = activeGroup.id;
+    const effective = rawText.trim() || `请查看我发送的 ${attachments.length} 个附件。`;
     const snippet = replyTo ? replyTo.content.replace(/\n/g, ' ').slice(0, 60) : null;
-    const userName = data.settings.userName || '用户';
-    const interjectMode = data.settings.interjectMode || 'queue';
-
-    if (isOrchestratingRef.current && interjectMode === 'interrupt') {
-      handleStopAll();
-      await new Promise((r) => setTimeout(r, 120));
+    const existingRun = activeRuns.current.get(groupId);
+    const interrupt = existingRun && !existingRun.task && data.settings.interjectMode === 'interrupt';
+    if (interrupt) {
+      existingRun.pauseRequested = true;
+      existingRun.approvePlan?.(false);
+      queuedTurnsRef.current = queuedTurnsRef.current.filter((turn) => turn.groupId !== groupId);
     }
-
-    appendMessage(group.id, {
-      id: crypto.randomUUID(),
-      groupId: group.id,
-      senderType: 'user',
-      senderId: 'user',
-      senderName: userName,
-      content: effective,
-      attachmentPaths: attachments,
-      replyToSender: replyTo?.senderName || null,
-      replyToSnippet: snippet,
-      timestamp: new Date().toISOString(),
+    appendMessage(groupId, {
+      id: crypto.randomUUID(), groupId, senderType: 'user', senderId: 'user',
+      senderName: data.settings.userName || '用户', content: effective, attachmentPaths: attachments,
+      replyToSender: replyTo?.senderName || null, replyToSnippet: snippet, timestamp: new Date().toISOString(),
     });
     playSkinSound(data.settings.bgTheme, 'send', data.settings.soundEnabled);
-
-    if (isOrchestratingRef.current && interjectMode === 'queue') {
-      queuedTurnsRef.current.push({ effective, groupId: group.id, replyTo, snippet });
-      appendMessage(group.id, {
-        id: crypto.randomUUID(),
-        groupId: group.id,
-        senderType: 'system',
-        senderId: 'system',
-        senderName: '茶话会中枢',
-        content: `⏳ 已加入智能排队（当前待处理 ${queuedTurnsRef.current.length} 条插话），将在当前 AI 完成手头工作后自动响应，避免并发冲突。`,
-        timestamp: new Date().toISOString(),
-      });
-      return;
-    }
-
-    await runOrchestration(effective, group, members, replyTo, snippet);
+    queuedTurnsRef.current.push({ effective, groupId, replyTo, snippet });
+    await refreshQueue.current();
   };
 
   const handleStopAll = () => {
-    cancelledRef.current = true;
+    for (const run of activeRuns.current.values()) {
+      run.cancelled = true;
+      run.approvePlan?.(false);
+    }
     queuedTurnsRef.current = [];
-    isOrchestratingRef.current = false;
-    window.teaparty.cancelAllAgents();
+    void updateQueue('pauseAll').catch((error) => setQueueError(String(error)));
+    void window.teaparty.cancelAllAgents();
     setPendingApprovals([]);
-    setIsOrchestrating(false);
-    setData((prev) =>
-      prev
-        ? {
-            ...prev,
-            agents: prev.agents.map((a) => ({ ...a, isBusy: false, statusText: '已暂停' })),
-          }
-        : prev
-    );
+    setPendingQuestions([]);
   };
 
   const activeTasks = data.tasksByGroup[activeGroup.id] || [];
   const lang = data.settings.language || 'zh-CN';
   const density = data.settings.layoutDensity || 'standard';
   const bgThemeClass = `bg-theme-${data.settings.bgTheme || 'aurora'}`;
-  const sidebarW = density === 'compact' ? 'w-[220px]' : density === 'spacious' ? 'w-[272px]' : 'w-[244px]';
-  const rightHudW = previewFilePath
-    ? 'w-[460px]'
-    : density === 'compact'
-      ? 'w-[288px]'
-      : density === 'spacious'
-        ? 'w-[348px]'
-        : 'w-[318px]';
+  const defaultSidebarW = density === 'compact' ? 220 : density === 'spacious' ? 272 : 244;
+  const defaultRightW = density === 'compact' ? 288 : density === 'spacious' ? 348 : 318;
+  const effectiveRightW = previewFilePath
+    ? previewExpanded
+      ? Math.max(560, Math.round(window.innerWidth * 0.7))
+      : Math.min(previewPanelWidth, Math.max(420, Math.round(window.innerWidth * 0.78)))
+    : Math.min(rightPanelWidth, Math.max(300, Math.round(window.innerWidth * 0.5)));
+
+  const startPaneResize = (side: 'left' | 'right', e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const initW = side === 'left' ? sidebarWidth : previewFilePath ? effectiveRightW : rightPanelWidth;
+    if (side === 'right' && previewFilePath && previewExpanded) {
+      setPreviewExpanded(false);
+    }
+    setResizingPane(side);
+    const onMove = (mv: MouseEvent) => {
+      const dx = mv.clientX - startX;
+      if (side === 'left') {
+        const next = Math.max(190, Math.min(420, Math.round(initW + dx)));
+        setSidebarWidth(next);
+        localStorage.setItem('yijie_sidebar_w', String(next));
+      } else if (previewFilePath) {
+        const maxW = Math.max(480, Math.round(window.innerWidth * 0.78));
+        const next = Math.max(380, Math.min(maxW, Math.round(initW - dx)));
+        setPreviewPanelWidth(next);
+        localStorage.setItem('yijie_preview_w', String(next));
+      } else {
+        const maxW = Math.max(360, Math.round(window.innerWidth * 0.5));
+        const next = Math.max(260, Math.min(maxW, Math.round(initW - dx)));
+        setRightPanelWidth(next);
+        localStorage.setItem('yijie_right_w', String(next));
+      }
+    };
+    const onUp = () => {
+      setResizingPane(null);
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
 
   return (
     <div
@@ -1821,14 +2112,24 @@ export default function App() {
           </button>
 
           <button
+            disabled={isOrchestrating}
             onClick={async () => {
               const dir = await window.teaparty.pickDirectory();
-              if (dir) updateGroupById(activeGroup.id, (g) => ({ ...g, workspacePath: dir }));
+              if (dir && !activeRuns.current.has(activeGroup.id)) updateGroupById(activeGroup.id, (g) => ({ ...g, workspacePath: dir }));
             }}
             className="no-drag flex-1 min-w-0 flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white/5 border border-white/10 hover:border-cyan-400/40 text-xs text-slate-300 cursor-pointer"
           >
             <FolderOpen size={14} className="text-emerald-400 shrink-0" />
             <span className="truncate">{activeGroup.workspacePath || tr(lang, 'bindWorkspace')}</span>
+          </button>
+
+          <button
+            onClick={() => { setQueueError(''); setShowProjectQueue(true); void refreshQueue.current(); }}
+            className="no-drag flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-cyan-400/15 border border-cyan-400/40 text-[11px] font-semibold text-cyan-100 cursor-pointer shrink-0"
+          >
+            <ListTodo size={14} />
+            {queueText(lang).title}
+            {queue.tasks.some((task) => task.runId) && <span className="tabular-nums">{queue.tasks.filter((task) => task.runId).length}</span>}
           </button>
 
           {activeGroup.workspacePath && (
@@ -1851,11 +2152,11 @@ export default function App() {
             </button>
           )}
 
-          {resumableDag && resumableDag.groupId === activeGroup.id && !isOrchestratingRef.current && (
+          {resumableDag && resumableDag.groupId === activeGroup.id && !isOrchestrating && (
             <div className="no-drag flex items-center gap-1 px-2 py-1 rounded-xl bg-cyan-500/20 border border-cyan-400/50 text-[11px] text-cyan-100 shrink-0">
               <button
                 onClick={() => {
-                  runOrchestration('', activeGroup, activeMembers, null, null, resumableDag);
+                  void runExclusive(activeGroup, () => runOrchestration('', activeGroup, activeMembers, null, null, resumableDag));
                 }}
                 title={
                   resumableDag.phase === 'verifying'
@@ -1936,10 +2237,13 @@ export default function App() {
           </div>
         </header>
 
-        {/* 三栏主体 */}
-        <div className="flex-1 flex gap-2.5 min-h-0">
+        {/* 三栏主体（支持鼠标自由拖拽调整宽度） */}
+        <div className={`flex-1 flex gap-1 min-h-0 ${resizingPane ? 'select-none' : ''}`}>
           {/* 左栏：星轨群组导航（轻透退后景深） */}
-          <aside className={`${sidebarW} liquid-glass-sidebar rounded-2xl p-3 flex flex-col gap-3 shrink-0 transition-all`}>
+          <aside
+            style={{ width: `${sidebarWidth}px` }}
+            className="liquid-glass-sidebar rounded-2xl p-3 flex flex-col gap-3 shrink-0"
+          >
             <button
               onClick={() => setShowCreateGroup(true)}
               className="w-full flex items-center justify-center gap-2 py-2.5 rounded-xl bg-cyan-400/15 border border-cyan-400/45 text-cyan-300 font-bold text-xs hover:bg-cyan-400/25 cursor-pointer transition"
@@ -1970,7 +2274,11 @@ export default function App() {
                         : 'bg-white/[0.03] border-white/10 hover:border-white/25'
                     }`}
                   >
-                    <div className="font-bold text-xs truncate text-white">{g.name}</div>
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-white">
+                      <span className="min-w-0 truncate">{g.name}</span>
+                      {runningGroups.includes(g.id) && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-cyan-300" title={queueText(lang).running} />}
+                      {pendingApprovals.some((approval) => approval.groupId === g.id) && <span className="text-amber-300">⚠</span>}
+                    </div>
                     <div className="flex items-center justify-between mt-2">
                       <div className="flex -space-x-1.5">
                         {gMembers.slice(0, 4).map((m) => (
@@ -2000,6 +2308,19 @@ export default function App() {
             </div>
           </aside>
 
+          {/* 左/中可拖拽分割条（双击还原默认宽度） */}
+          <div
+            onMouseDown={(e) => startPaneResize('left', e)}
+            onDoubleClick={() => {
+              setSidebarWidth(defaultSidebarW);
+              localStorage.setItem('yijie_sidebar_w', String(defaultSidebarW));
+            }}
+            title="左右拖拽调整左侧栏宽度（双击恢复默认）"
+            className={`w-1.5 shrink-0 cursor-col-resize rounded-full transition-colors my-2 ${
+              resizingPane === 'left' ? 'bg-cyan-400/70' : 'hover:bg-cyan-400/45 bg-transparent'
+            }`}
+          />
+
           {/* 中栏：作战对话画布 */}
           <ChatView
             group={activeGroup}
@@ -2009,7 +2330,7 @@ export default function App() {
             language={lang}
             layoutDensity={density}
             isOrchestrating={isOrchestrating}
-            pendingApprovals={pendingApprovals}
+            pendingApprovals={pendingApprovals.filter((approval) => approval.groupId === activeGroup.id)}
             onSend={handleSend}
             onStopAll={handleStopAll}
             onInviteClick={() => setShowInvite(true)}
@@ -2094,24 +2415,17 @@ export default function App() {
               if (!target) return;
               const ag = agentsMap[target.senderId];
               if (!ag) return;
-              setData((prev) =>
-                prev
-                  ? {
-                      ...prev,
-                      messagesByGroup: {
-                        ...prev.messagesByGroup,
-                        [activeGroup.id]: (prev.messagesByGroup[activeGroup.id] || []).filter((m) => m.id !== msgId),
-                      },
-                    }
-                  : prev
-              );
-              setIsOrchestrating(true);
-              try {
+              await runExclusive(activeGroup, async () => {
+                setData((prev) => prev && ({
+                  ...prev,
+                  messagesByGroup: {
+                    ...prev.messagesByGroup,
+                    [activeGroup.id]: (prev.messagesByGroup[activeGroup.id] || []).filter((m) => m.id !== msgId),
+                  },
+                }));
                 const uName = data.settings.userName || '用户';
                 await invokeSingleAgent(ag, activeGroup, `${uName}请求你重新生成刚才的回复，请给出更优质的回答。`);
-              } finally {
-                setIsOrchestrating(false);
-              }
+              });
             }}
             onPreviewFile={(fp) => {
               setPreviewFilePath(fp);
@@ -2127,21 +2441,49 @@ export default function App() {
 
           {/* 右栏：万能内置文件预览舱（HTML / 图片 / 代码文本 / 脚本）OR 战术协作控制舱 */}
           {showRightPanel && (
-            <aside className={`${rightHudW} flex flex-col gap-2.5 shrink-0 transition-all`}>
-              {previewFilePath ? (
-                <FilePreviewPane
-                  filePath={previewFilePath}
-                  titleLabel={tr(lang, 'livePreviewTitle')}
-                  lang={lang}
-                  onSendRuntimeErrors={(fp, errs) => {
-                    handleSend(
-                      `我在内置预览舱运行 \`${fp}\` 时捕获到以下 ${errs.length} 条运行报错，请立即排查并修复：\n\`\`\`\n${errs.join('\n')}\n\`\`\``,
-                      []
-                    );
-                  }}
-                  onClose={() => setPreviewFilePath(null)}
-                />
-              ) : (
+            <>
+              {/* 中/右可拖拽分割条（双击还原默认宽度） */}
+              <div
+                onMouseDown={(e) => startPaneResize('right', e)}
+                onDoubleClick={() => {
+                  if (previewFilePath) {
+                    setPreviewExpanded(false);
+                    setPreviewPanelWidth(620);
+                    localStorage.setItem('yijie_preview_w', '620');
+                  } else {
+                    setRightPanelWidth(defaultRightW);
+                    localStorage.setItem('yijie_right_w', String(defaultRightW));
+                  }
+                }}
+                title="左右拖拽调整右侧预览/控制舱宽度（双击恢复默认）"
+                className={`w-1.5 shrink-0 cursor-col-resize rounded-full transition-colors my-2 ${
+                  resizingPane === 'right' ? 'bg-cyan-400/70' : 'hover:bg-cyan-400/45 bg-transparent'
+                }`}
+              />
+              <aside
+                style={{ width: `${effectiveRightW}px` }}
+                className="flex flex-col gap-2.5 shrink-0"
+              >
+                {previewFilePath ? (
+                  <FilePreviewPane
+                    filePath={previewFilePath}
+                    titleLabel={tr(lang, 'livePreviewTitle')}
+                    lang={lang}
+                    isExpanded={previewExpanded}
+                    isResizing={resizingPane !== null}
+                    onToggleExpand={() => setPreviewExpanded((v) => !v)}
+                    onSendRuntimeErrors={(fp, errs) => {
+                      handleSend(
+                        `我在内置预览舱运行 \`${fp}\` 时捕获到以下 ${errs.length} 条运行报错，请立即排查并修复：\n\`\`\`\n${errs.join('\n')}\n\`\`\``,
+                        []
+                      );
+                    }}
+                    onClose={() => {
+                      setPreviewExpanded(false);
+                      setPreviewFilePath(null);
+                    }}
+                  />
+                ) : (
                 <>
                   {/* 上：战术分工看板 */}
                   <div className="liquid-glass-sidebar rounded-2xl p-3.5 h-[36%] flex flex-col">
@@ -2331,6 +2673,7 @@ export default function App() {
                 </>
               )}
             </aside>
+            </>
           )}
         </div>
       </div>
@@ -2378,9 +2721,9 @@ export default function App() {
           </button>
           <div className="my-1 border-t border-white/10" />
           <button
-            disabled={data.groups.length <= 1}
+            disabled={data.groups.length <= 1 || runningGroups.includes(groupMenu.group.id)}
             onClick={() => {
-              if (data.groups.length <= 1) return;
+              if (data.groups.length <= 1 || activeRuns.current.has(groupMenu.group.id)) return;
               const nextGroups = data.groups.filter((x) => x.id !== groupMenu.group.id);
               setData((prev) => {
                 if (!prev) return prev;
@@ -2435,6 +2778,33 @@ export default function App() {
       )}
 
       {/* 各类弹窗 */}
+      {showProjectQueue && (
+        <ProjectQueueModal
+          lang={lang}
+          groups={data.groups}
+          activeGroupId={activeGroup.id}
+          tasks={queue.tasks}
+          error={queueError}
+          onClose={() => setShowProjectQueue(false)}
+          onOpenGroup={(groupId) => { setActiveGroupId(groupId); setShowProjectQueue(false); }}
+          onChange={async (action, input) => {
+            setQueueError('');
+            if (action === 'create' && !await window.teaparty.saveState(dataRef.current!)) {
+              throw new Error(queueText(lang).saveFailed);
+            }
+            const result = await updateQueue(action, input);
+            if (action === 'pause' && result.task?.status === 'pausing') {
+              const run = activeRuns.current.get(result.task.groupId);
+              if (run?.task?.id === result.task.id) {
+                run.pauseRequested = true;
+                run.approvePlan?.(false);
+              }
+            }
+            void refreshQueue.current();
+            return result;
+          }}
+        />
+      )}
       {editingAgent && (
         <AgentEditorModal
           existing={editingAgent === 'new' ? null : editingAgent}
@@ -2639,10 +3009,31 @@ export default function App() {
 
       {pendingDagApproval && (
         <DagPlanApprovalModal
+          key={pendingDagApproval.groupId}
+          projectName={data.groups.find((group) => group.id === pendingDagApproval.groupId)?.name}
           waves={pendingDagApproval.waves}
           lang={lang}
           onApprove={() => pendingDagApproval.resolve(true)}
           onCancel={() => pendingDagApproval.resolve(false)}
+        />
+      )}
+
+      {!pendingDagApproval && pendingQuestions.length > 0 && (
+        <UserQuestionModal
+          key={pendingQuestions[0].id}
+          projectName={data.groups.find((group) => group.id === pendingQuestions[0].groupId)?.name}
+          question={pendingQuestions[0]}
+          lang={lang}
+          onSubmit={(answer) => {
+            const cur = pendingQuestions[0];
+            window.teaparty.resolveUserQuestion?.(cur.id, answer, false);
+            setPendingQuestions((prev) => prev.slice(1));
+          }}
+          onCancel={() => {
+            const cur = pendingQuestions[0];
+            window.teaparty.resolveUserQuestion?.(cur.id, '', true);
+            setPendingQuestions((prev) => prev.slice(1));
+          }}
         />
       )}
 

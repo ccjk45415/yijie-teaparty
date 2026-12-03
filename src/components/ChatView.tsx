@@ -30,6 +30,24 @@ import {
   Eye,
 } from 'lucide-react';
 import { classifyFile } from './FilePreviewPane';
+
+function normalizeLocalHref(raw: string): string {
+  let clean = String(raw || '').trim();
+  if (/^file:\/\//i.test(clean)) {
+    clean = clean.replace(/^file:\/\/(?:localhost)?/i, '');
+  }
+  try {
+    clean = decodeURIComponent(clean);
+  } catch (_) {}
+  clean = clean.replace(/#[^#]*$/, '').replace(/(?<=[\\/][^\\/:]+):\d+(?::\d+)?$/, '');
+  if (/^\/+[A-Za-z]:[\\/]/.test(clean)) {
+    clean = clean.replace(/^\/+/, '');
+  }
+  if (/^[A-Za-z]:[\\/]/.test(clean)) {
+    clean = clean.replace(/\//g, '\\');
+  }
+  return clean;
+}
 import {
   AgentProfile,
   argbToHex,
@@ -258,10 +276,45 @@ export function ChatView({
   const [showJumpBottom, setShowJumpBottom] = useState(false);
   const [showSearchBar, setShowSearchBar] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [manualInputHeight, setManualInputHeight] = useState<number | null>(() => {
+    const raw = localStorage.getItem('yijie_composer_h');
+    const n = raw ? Number(raw) : NaN;
+    return Number.isFinite(n) && n >= 64 && n <= 440 ? n : null;
+  });
+  const [resizingInput, setResizingInput] = useState(false);
   const autoStickBottomRef = useRef(true);
   const scrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+
+  // 未手动拖拽固定高度时，随输入内容自动弹性增高（68px ~ 220px）
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el || manualInputHeight !== null) return;
+    el.style.height = 'auto';
+    const next = Math.max(68, Math.min(220, el.scrollHeight));
+    el.style.height = `${next}px`;
+  }, [input, manualInputHeight]);
+
+  const startInputResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const initH = manualInputHeight ?? (inputRef.current?.offsetHeight || 72);
+    setResizingInput(true);
+    const onMove = (mv: MouseEvent) => {
+      const dy = startY - mv.clientY;
+      const next = Math.max(64, Math.min(440, Math.round(initH + dy)));
+      setManualInputHeight(next);
+      localStorage.setItem('yijie_composer_h', String(next));
+    };
+    const onUp = () => {
+      setResizingInput(false);
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
 
   // Ctrl+F 打开群聊搜索
   useEffect(() => {
@@ -615,15 +668,8 @@ export function ChatView({
                     // 如果右键点在文件链接 <a> 上，则弹出专属文件菜单；否则只弹出普通消息菜单
                     const anchor = (e.target as HTMLElement).closest('a');
                     const href = anchor?.getAttribute('href') || '';
-                    if (href && (href.startsWith('file:///') || /^[A-Za-z]:\\/.test(href))) {
-                      let clean = href;
-                      if (clean.startsWith('file:///')) {
-                        try {
-                          clean = decodeURIComponent(clean.slice(8)).replace(/\//g, '\\');
-                        } catch (_) {
-                          clean = clean.slice(8).replace(/\//g, '\\');
-                        }
-                      }
+                    if (href && (/^file:\/\//i.test(href) || /^[A-Za-z]:[\\/]/.test(href))) {
+                      const clean = normalizeLocalHref(href);
                       setCtxMenu(null);
                       setFileCtxMenu({ x: e.clientX, y: e.clientY, filePath: clean });
                       return;
@@ -815,14 +861,7 @@ export function ChatView({
                           window.teaparty.openPath(href);
                           return;
                         }
-                        let clean = href;
-                        if (clean.startsWith('file:///')) {
-                          try {
-                            clean = decodeURIComponent(clean.slice(8)).replace(/\//g, '\\').replace(/#L\d+(-L\d+)?$/, '');
-                          } catch (_) {
-                            clean = clean.slice(8).replace(/\//g, '\\');
-                          }
-                        }
+                        const clean = normalizeLocalHref(href);
                         const k = classifyFile(clean);
                         if (k === 'html' || k === 'image' || k === 'textCode' || k === 'script') {
                           onPreviewFile(clean);
@@ -942,7 +981,23 @@ export function ChatView({
             ))}
           </div>
         )}
-        <div className="liquid-glass rounded-2xl px-3.5 py-2.5 space-y-2">
+        <div className={`liquid-glass rounded-2xl px-3.5 pb-2.5 pt-1 space-y-2 ${resizingInput ? 'select-none ring-1 ring-cyan-400/50' : ''}`}>
+        {/* 顶部上下拖拽把手：按住向上拉高聊天输入框，双击恢复自动高度 */}
+        <div
+          onMouseDown={startInputResize}
+          onDoubleClick={() => {
+            setManualInputHeight(null);
+            localStorage.removeItem('yijie_composer_h');
+          }}
+          title="上下拖拽调整输入框高度（双击恢复自动随内容增高）"
+          className="h-2.5 -mx-2 flex items-center justify-center cursor-row-resize group"
+        >
+          <div
+            className={`w-12 h-1 rounded-full transition-colors ${
+              resizingInput ? 'bg-cyan-400' : 'bg-white/20 group-hover:bg-cyan-400/80'
+            }`}
+          />
+        </div>
         {replyTarget && (
           <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-cyan-400/12 border-l-2 border-cyan-400 text-xs text-slate-300">
             <Reply size={14} className="text-cyan-300 shrink-0" />
@@ -1049,9 +1104,10 @@ export function ChatView({
                 handleSubmit();
               }
             }}
-            rows={2}
+            rows={3}
+            style={manualInputHeight !== null ? { height: `${manualInputHeight}px` } : { minHeight: '68px', maxHeight: '220px' }}
             placeholder={tr(language, 'inputPlaceholder')}
-            className="flex-1 bg-transparent resize-none outline-none text-sm text-white placeholder:text-slate-500 leading-relaxed"
+            className="flex-1 bg-transparent resize-none outline-none text-sm text-white placeholder:text-slate-500 leading-relaxed overflow-y-auto"
           />
           {isOrchestrating ? (
             <button

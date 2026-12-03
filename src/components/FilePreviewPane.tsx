@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import hljs from 'highlight.js';
-import { Copy, Check, ExternalLink, FolderOpen, Globe, Image as ImageIcon, FileCode2, X, RefreshCw, Bug, Send } from 'lucide-react';
+import { Copy, Check, ExternalLink, FolderOpen, Globe, Image as ImageIcon, FileCode2, X, RefreshCw, Bug, Send, Maximize2, Minimize2 } from 'lucide-react';
 import { AppLanguage, tr } from '../i18n';
 
 export type FileKind = 'html' | 'image' | 'textCode' | 'script' | 'binary';
@@ -29,12 +29,18 @@ export function FilePreviewPane({
   filePath,
   titleLabel,
   lang,
+  isExpanded,
+  isResizing,
+  onToggleExpand,
   onSendRuntimeErrors,
   onClose,
 }: {
   filePath: string;
   titleLabel: string;
   lang?: AppLanguage;
+  isExpanded?: boolean;
+  isResizing?: boolean;
+  onToggleExpand?: () => void;
   onSendRuntimeErrors?: (filePath: string, errors: string[]) => void;
   onClose: () => void;
 }) {
@@ -170,6 +176,15 @@ export function FilePreviewPane({
               <span>{copied ? '已复制' : '复制'}</span>
             </button>
           )}
+          {onToggleExpand && (
+            <button
+              onClick={onToggleExpand}
+              title={isExpanded ? '还原预览宽度' : '宽屏展开预览'}
+              className="p-1 text-slate-300 hover:text-cyan-300 cursor-pointer"
+            >
+              {isExpanded ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+            </button>
+          )}
           <button
             onClick={() => setReloadKey((k) => k + 1)}
             title="刷新预览"
@@ -257,7 +272,7 @@ export function FilePreviewPane({
             .map((seg, i) => (i === 0 && /^[A-Za-z]:$/.test(seg) ? seg : encodeURIComponent(seg)))
             .join('/')}`}
           sandbox="allow-scripts allow-forms allow-modals allow-popups allow-same-origin"
-          className="flex-1 w-full rounded-xl bg-white border border-white/15"
+          className={`flex-1 w-full rounded-xl bg-white border border-white/15 ${isResizing ? 'pointer-events-none' : ''}`}
           title="HTML Preview"
         />
       )}

@@ -15,6 +15,8 @@ contextBridge.exposeInMainWorld('teaparty', {
   // 存档读写
   loadState: () => ipcRenderer.invoke('state:load'),
   saveState: (data) => ipcRenderer.invoke('state:save', data),
+  updateProjectQueue: (action, input) => ipcRenderer.invoke('queue:update', action, input),
+  resolveProjectWorkspace: (workspace) => ipcRenderer.invoke('queue:workspace', workspace),
 
   // 文件 / 目录 / 剪贴板 / 系统打开
   pickDirectory: () => ipcRenderer.invoke('dialog:pickDirectory'),
@@ -75,6 +77,8 @@ contextBridge.exposeInMainWorld('teaparty', {
   runAgentTurn: (payload) => ipcRenderer.invoke('agent:runTurn', payload),
   cancelAllAgents: () => ipcRenderer.invoke('agent:cancelAll'),
   resolveToolApproval: (id, approved) => ipcRenderer.invoke('agent:resolveApproval', { id, approved }),
+  resolveUserQuestion: (id, answer, cancelled = false) =>
+    ipcRenderer.invoke('agent:resolveUserQuestion', { id, answer, cancelled }),
 
   onAgentEvent: (callback) => {
     const handler = (_ev, data) => callback(data);

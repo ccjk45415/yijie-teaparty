@@ -50,6 +50,20 @@ function killProcessTree(pid) {
   });
 }
 
+async function resolveProjectWorkspace(workspace) {
+  if (!workspace) return null;
+  try {
+    const directory = fs.realpathSync.native(workspace);
+    if (!fs.statSync(directory).isDirectory()) return null;
+    const git = await runGit(directory, ['rev-parse', '--show-toplevel'], 4000);
+    const root = git.ok && git.stdout ? fs.realpathSync.native(git.stdout) : directory;
+    const key = (value) => process.platform === 'win32' ? value.toLowerCase() : value;
+    return { directory, key: key(directory), root: key(root), separator: path.sep };
+  } catch (_) {
+    return null;
+  }
+}
+
 function ensureExcludePattern(gitDir, pattern) {
   try {
     const excludeFile = path.join(gitDir, 'info', 'exclude');
@@ -997,6 +1011,7 @@ async function getWorkspaceGitDiff(workspace, baseSha = '') {
 }
 
 module.exports = {
+  resolveProjectWorkspace,
   inspectGitWorkspace,
   createRollbackSnapshot,
   listRollbackSnapshots,

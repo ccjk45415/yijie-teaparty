@@ -2,7 +2,7 @@
 
 > 液态玻璃 × 赛博科技感的多智能体桌面协作客户端（Electron + React + TypeScript + Tailwind CSS）
 
-[![Version](https://img.shields.io/badge/version-v3.0.0-00f0ff?style=flat-square)](https://github.com/ccjk45415/yijie-teaparty/releases/latest)
+[![Version](https://img.shields.io/badge/version-v3.1.0-00f0ff?style=flat-square)](https://github.com/ccjk45415/yijie-teaparty/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-a855f7?style=flat-square)](https://github.com/ccjk45415/yijie-teaparty/releases/latest)
 [![License](https://img.shields.io/badge/license-MIT-10f5a0?style=flat-square)](./LICENSE)
 
@@ -11,6 +11,11 @@
 ---
 
 ## 核心特性
+
+- **持久化任务队列与跨项目并行（v3.1.0）**：为群聊绑定工作区，在顶部「任务队列」里选择项目并填写目标与验收标准。支持立即排队、一次性定时、每天和每周执行。不同工作区可以同时运行，同一工作区串行执行。
+  - 暂停会等当前智能体步骤或 DAG 波次结束。已有 DAG 断点时，继续会跳过已完成波次。其他模式继续时会带着原目标和群聊记录重新进入协作。
+  - 任务计划保存在本机。应用关闭期间到期的任务会在重新打开后补跑一次，此前执行中断的任务会留在暂停状态，等待手动继续。
+- **桌面布局与交互（v3.1.0）**：三栏宽度和输入框高度可拖拽，文件预览支持宽屏。修复中文本地链接和内置技能路径。OpenCode GO 和自定义 API 可通过 `ask_user` 请求确认，多模态模型可用 `fs_view_image` 查看工作区内的图片。
 
 - **6 套沉浸式液态玻璃皮肤 × 专属 Web Audio 音效**：采用 Windows 11 原生系统圆角与主次景深玻璃层级，内置 **星穹极光 / 晨曦白昼（浅色）/ 暖灯茶馆 / 樱花幻境 / 深渊赛博 / 极简曜石** 6 套全局联动皮肤；支持动态流体光晕背景、自定义壁纸、**每套皮肤专属交互音效**（发消息、回复完成、技能调用、切换皮肤及 5 档思考强度 `关闭 → 超高` 阶梯充能音效），并提供完整的 **简中 / 日语 / 英语** 三语界面。
 - **Antigravity 风格居中阅读排版 & 实时工作进度胶囊**：消息流采用最佳阅读宽度居中排版，代码块自带语言顶栏与一键复制；AI 工作时顶部实时展示当前动作、已完成步骤数与秒表，完成后自动折叠为 1 行极简胶囊。

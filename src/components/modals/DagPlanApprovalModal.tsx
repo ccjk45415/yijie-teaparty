@@ -12,11 +12,13 @@ export interface DagPlanPreviewWaveItem {
 
 export function DagPlanApprovalModal({
   waves,
+  projectName,
   lang,
   onApprove,
   onCancel,
 }: {
   waves: DagPlanPreviewWaveItem[][];
+  projectName?: string;
   lang?: AppLanguage;
   onApprove: () => void;
   onCancel: () => void;
@@ -30,6 +32,7 @@ export function DagPlanApprovalModal({
           <div className="flex items-center gap-2">
             <GitBranch size={17} className="text-cyan-300" />
             <div>
+              {projectName && <div className="text-[11px] text-cyan-200">{projectName}</div>}
               <div className="font-bold text-sm text-white">{tr(lang, 'dagApproveTitle')}</div>
               <div className="text-[11px] text-slate-400">
                 {tr(lang, 'dagApproveSub')

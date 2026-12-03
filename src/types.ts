@@ -1,6 +1,6 @@
 import type { AppLanguage } from './i18n';
 
-export const APP_VERSION = '3.0.0';
+export const APP_VERSION = '3.1.0';
 export const GITHUB_REPO = 'ccjk45415/yijie-teaparty';
 
 export type AgentEngineType = 'antigravity' | 'codex' | 'claudeCode' | 'dshOpenCode' | 'customApi' | 'dshCli';
@@ -301,6 +301,14 @@ export interface AppStateData {
   settings: AppSettings;
 }
 
+export interface PendingUserQuestion {
+  id: string;
+  agentName: string;
+  question: string;
+  options: string[];
+  placeholder?: string;
+}
+
 export interface PendingApproval {
   id: string;
   agentName: string;
@@ -594,9 +602,21 @@ declare global {
         command: string,
         timeoutSec?: number
       ) => Promise<{ ok: boolean; skipped?: boolean; timedOut?: boolean; timeoutSec?: number; exitCode?: number; durationMs?: number; output: string }>;
+      updateProjectQueue: (
+        action: import('./projectQueue').ProjectQueueAction,
+        input?: Partial<import('./projectQueue').ProjectTaskInput> & {
+          id?: string;
+          runId?: string;
+          outcome?: 'paused' | 'completed' | 'failed';
+          checkpoint?: import('./projectQueue').ProjectCheckpoint;
+          error?: string;
+        }
+      ) => Promise<import('./projectQueue').ProjectQueueSnapshot>;
+      resolveProjectWorkspace: (workspace: string) => Promise<import('./projectQueue').ProjectWorkspace | null>;
       runAgentTurn: (payload: any) => Promise<string>;
       cancelAllAgents: () => Promise<boolean>;
       resolveToolApproval: (id: string, approved: boolean) => Promise<boolean>;
+      resolveUserQuestion: (id: string, answer: string, cancelled?: boolean) => Promise<boolean>;
       onAgentEvent: (cb: (ev: any) => void) => () => void;
     };
   }
